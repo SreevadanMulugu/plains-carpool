@@ -28,19 +28,19 @@ app.get('/api/config', (req, res) => {
 // GET /api/inbox?phone=... → unseen match updates for this identity, so a recurring
 // commuter sees "what changed" the next time they open the app instead of needing any
 // real push/SMS/email transport (deliberately not built — see lib/cron.js/plan notes).
-app.get('/api/inbox', (req, res, next) => { try {
+app.get('/api/inbox', async (req, res, next) => { try {
   const { phone } = req.query;
   if (!phone) return res.status(400).json({ ok: false, error: 'phone is required' });
-  const identity = db.getOrCreateIdentity(phone);
-  res.json({ ok: true, notifications: identity ? db.getUnseenNotifications(identity.id) : [] });
+  const identity = await db.getOrCreateIdentity(phone);
+  res.json({ ok: true, notifications: identity ? await db.getUnseenNotifications(identity.id) : [] });
   } catch (e) { next(e); }
 });
 
 // POST { ids: [...] } → mark notifications as seen once the user has opened the inbox.
-app.post('/api/inbox/ack', (req, res, next) => { try {
+app.post('/api/inbox/ack', async (req, res, next) => { try {
   const { ids } = req.body;
   if (!Array.isArray(ids)) return res.status(400).json({ ok: false, error: 'ids must be an array' });
-  db.ackNotifications(ids);
+  await db.ackNotifications(ids);
   res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -146,7 +146,7 @@ app.post('/api/submit', async (req, res, next) => { try {
   if (!contact?.phone) return res.status(400).json({ ok: false, error: 'contact.phone is required' });
   const reg = (region && region.trim()) || 'Hyderabad, Telangana, India';
 
-  const identity = db.getOrCreateIdentity(contact.phone, contact.name);
+  const identity = await db.getOrCreateIdentity(contact.phone, contact.name);
   if (!identity) return res.status(400).json({ ok: false, error: 'invalid phone number' });
 
   const parsed = await parseCommuteWithTools(text, reg);
@@ -207,13 +207,14 @@ app.post('/api/submit', async (req, res, next) => { try {
   // Persist — upsertProfile dedups on (identity, role, route_fingerprint), fixing the
   // confirmed real bug where repeated resubmissions of the same commute (paraphrased
   // differently) created multiple near-identical stored entries.
-  const stored = db.upsertProfile(identity.id, { ...parsed, role }, { originPoint, destPoint, viaPoint }, reg);
+  const stored = await db.upsertProfile(identity.id, { ...parsed, role }, { originPoint, destPoint, viaPoint }, reg);
 
   // Matching is asymmetric (taker's pickup/dropoff checked against the giver's route),
   // so which side is "new" determines argument order, not just which list to scan.
   const opposite = role === 'taker' ? 'giver' : 'taker';
+  const oppositeProfiles = await db.getActiveProfiles(opposite);
   const scored = await Promise.all(
-    db.getActiveProfiles(opposite).map(async candidate => {
+    oppositeProfiles.map(async candidate => {
       const [taker, giver] = role === 'taker' ? [stored, candidate] : [candidate, stored];
       return { candidate, ...(await scoreRouteMatch(taker, giver)) };
     })
@@ -226,17 +227,17 @@ app.post('/api/submit', async (req, res, next) => { try {
   // the giver enters it to confirm the right person boarded. Never shown: name/phone.
   // originPoint/destPoint ARE kept (needed for the map preview) — only identity fields
   // (name/phone) are the sensitive ones being withheld here.
-  const matches = ranked.slice(0, 3).map(m => {
+  const matches = await Promise.all(ranked.slice(0, 3).map(async m => {
     const candidateView = {
       id: m.candidate.id, origin: m.candidate.origin, destination: m.candidate.destination,
       originPoint: m.candidate.originPoint, destPoint: m.candidate.destPoint,
     };
     if (m.verdict === 'weak match') {
-      db.expireNotificationIfExists(stored.id, m.candidate.id);
+      await db.expireNotificationIfExists(stored.id, m.candidate.id);
       return { ...m, candidate: candidateView };
     }
     const bucket = m.timeGapMin != null ? Math.round(m.timeGapMin / 5) * 5 : 'null';
-    const { pickupPin } = db.upsertNotificationIfChanged(stored.id, m.candidate.id, m.verdict, `${m.verdict}|${bucket}`);
+    const { pickupPin } = await db.upsertNotificationIfChanged(stored.id, m.candidate.id, m.verdict, `${m.verdict}|${bucket}`);
     if (role === 'taker') {
       // The candidate is a giver — show their vehicle (to spot the car) and this
       // taker's own pickup PIN (theirs to read aloud, never the giver's to see).
@@ -244,7 +245,7 @@ app.post('/api/submit', async (req, res, next) => { try {
       m.pickupPin = pickupPin;
     }
     return { ...m, candidate: candidateView };
-  });
+  }));
 
   // Preview of the just-submitted person's own route — lets the frontend show a map
   // even before any match exists. Best-effort only (map is a visual aid, not scoring),
@@ -258,27 +259,33 @@ app.post('/api/submit', async (req, res, next) => { try {
 // POST { giverProfileId, takerProfileId, pin } → the giver, at pickup, enters the code
 // the taker reads aloud — confirms the right person boarded without either party ever
 // having exchanged a phone number.
-app.post('/api/confirm-pickup', (req, res, next) => { try {
+app.post('/api/confirm-pickup', async (req, res, next) => { try {
   const { giverProfileId, takerProfileId, pin } = req.body;
   if (!giverProfileId || !takerProfileId || !pin) {
     return res.status(400).json({ ok: false, error: 'giverProfileId, takerProfileId, and pin are required' });
   }
-  const result = db.confirmPickup(giverProfileId, takerProfileId, pin);
+  const result = await db.confirmPickup(giverProfileId, takerProfileId, pin);
   res.json(result);
   } catch (e) { next(e); }
 });
 
-// Manual trigger for the daily re-match job — pilot-stage testing convenience only,
-// NOT real access control (the whole app has no endpoint auth yet, an accepted risk
-// while this stays inside a small trusted group).
-app.post('/api/admin/run-daily-match', async (req, res, next) => { try {
-  if (process.env.ADMIN_TOKEN && req.headers['x-admin-token'] !== process.env.ADMIN_TOKEN) {
+// Daily re-match trigger. On Vercel this is what vercel.json's cron config actually
+// calls (Vercel Cron sends a GET request with `Authorization: Bearer <CRON_SECRET>`);
+// POST + X-Admin-Token is kept for local manual testing. Neither is real access
+// control beyond that shared secret — the whole app has no other endpoint auth yet,
+// an accepted risk while this stays inside a small trusted group.
+async function handleDailyMatchTrigger(req, res, next) { try {
+  const cronAuthOk = process.env.CRON_SECRET && req.headers['authorization'] === `Bearer ${process.env.CRON_SECRET}`;
+  const adminAuthOk = process.env.ADMIN_TOKEN && req.headers['x-admin-token'] === process.env.ADMIN_TOKEN;
+  if ((process.env.CRON_SECRET || process.env.ADMIN_TOKEN) && !cronAuthOk && !adminAuthOk) {
     return res.status(403).json({ ok: false, error: 'forbidden' });
   }
   const result = await runDailyMatchJob();
   res.json({ ok: true, ...result });
   } catch (e) { next(e); }
-});
+}
+app.get('/api/admin/run-daily-match', handleDailyMatchTrigger);
+app.post('/api/admin/run-daily-match', handleDailyMatchTrigger);
 
 // Express 4 does not catch rejected async handlers — one unhandled rejection kills the
 // whole process (happened live: an IPv6 EHOSTUNREACH from Nominatim took the server down).
@@ -289,6 +296,16 @@ app.use((err, req, res, next) => {
 
 process.on('unhandledRejection', err => console.error('[unhandled rejection]', err));
 
-const port = process.env.PORT || 4100;
-app.listen(port, () => console.log(`plains-carpool prototype on http://localhost:${port}`));
-startDailyMatchJob();
+// Table creation is async now (libsql, not the old synchronous node:sqlite) — top-
+// level await works here because this file is ESM ("type": "module" in package.json).
+// CREATE TABLE IF NOT EXISTS is idempotent, so re-running this on every Vercel cold
+// start is harmless, just a touch of redundant overhead.
+await db.init();
+
+if (!process.env.VERCEL) {
+  const port = process.env.PORT || 4100;
+  app.listen(port, () => console.log(`plains-carpool prototype on http://localhost:${port}`));
+  startDailyMatchJob(); // no-ops itself on Vercel anyway (see lib/cron.js) — this guard just skips it cleanly for local-only logging
+}
+
+export default app;
