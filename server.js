@@ -1,0 +1,215 @@
+import 'dotenv/config';
+import express from 'express';
+// The actual fix for gemma4's core unreliability lives inside parseCommuteWithOpenAITools
+// itself now, not here: it's a hard, code-enforced rule (zero tool calls made + a place
+// claimed = untrusted, auto-escalate to Maps grounding) rather than a keyword guess about
+// which messages "look like" they need it. A regex for "exit"/"toll" only catches that
+// one pattern — the real rule the user wants is generic: ANY unverified place claim is a
+// violation, whatever the message says. So this file just calls the parser directly.
+import { parseCommuteWithOpenAITools as parseCommuteWithTools } from './lib/ai.js';
+import { geocodeCandidates, haversineKm, resolveAreaIfBare } from './lib/geocode.js';
+import { scoreRouteMatch } from './lib/match.js';
+import { getRoute } from './lib/route.js';
+
+const app = express();
+app.use(express.json());
+app.use(express.static('public'));
+
+// Serves the Maps key to the frontend for client-side rendering rather than baking it
+// into the static HTML — this Demo Key is explicitly scoped for client-side JS Maps
+// rendering (per Google's own docs), so exposing it to the browser is its intended use,
+// unlike a billing-backed key.
+app.get('/api/config', (req, res) => {
+  res.json({ googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || null });
+});
+
+// The "always verify via real Maps data, unconditionally" rule now lives inside
+// geocodeCandidates() itself (lib/geocode.js) — it always calls the real Google Places
+// API first (via the card-free Demo Key), only degrading to free Nominatim if Google is
+// unavailable. It also cross-checks Google's answer against Nominatim's for the same
+// bare name, appending Nominatim's point as a second candidate when they disagree by a
+// meaningful distance — real bug found in testing: some place names are genuinely
+// ambiguous (confirmed: "Yamjal" — two distinct real places, ORR-area and
+// Secunderabad), and Google's own ranking doesn't even surface the alternate for a
+// bare query.
+//
+// IMPORTANT: raw candidate count is NOT the ambiguity signal — a broad query like
+// "HCL tech phoenix avance" naturally returns several buildings within the SAME real
+// campus (confirmed: 5 Google results all within ~1km of each other), which is normal
+// search granularity, not ambiguity. The actual signal is GEOGRAPHIC SPREAD: only
+// treat it as genuine ambiguity when candidates fall into meaningfully separate real
+// locations (>3km apart) — cluster candidates against the top pick and only surface
+// the ones that are far from it.
+async function resolvePoint(placeName, region) {
+  if (!placeName) return { point: null, ambiguousOptions: null };
+  const candidates = await geocodeCandidates(placeName, region, 5);
+  if (!candidates.length) return { point: null, ambiguousOptions: null };
+
+  const top = candidates[0];
+  const distinct = [top, ...candidates.slice(1).filter(c => haversineKm(top, c) > 3)];
+
+  // Prefer the containing area over a specific POI/road for each distinct candidate,
+  // not just whichever Google's own ranking happened to put first — the correct real
+  // candidate for an ambiguous name (e.g. the south "Yamjal") can come from the
+  // Nominatim cross-check rather than Google's native top pick, and needs the same
+  // area-preference treatment applied to it. resolveAreaIfBare can itself return
+  // MULTIPLE candidates when the area name is genuinely contested (e.g. two real,
+  // independently-verified areas disagree) — flatten those in rather than pick one.
+  const googleKey = process.env.GOOGLE_MAPS_API_KEY;
+  let resolved = distinct;
+  if (googleKey) {
+    const areaResults = await Promise.all(distinct.map(c => resolveAreaIfBare(placeName, c, googleKey)));
+    resolved = distinct.flatMap((c, i) => {
+      const areaResult = areaResults[i];
+      if (Array.isArray(areaResult)) return areaResult;
+      return [areaResult || c];
+    });
+    // Re-dedupe — area-substitution can merge previously-distinct candidates onto
+    // the same real area, or split one into several contested ones.
+    const merged = [];
+    for (const c of resolved) {
+      if (!merged.some(m => haversineKm(m, c) <= 3)) merged.push(c);
+    }
+    resolved = merged;
+  }
+
+  if (resolved.length > 1) {
+    return { point: resolved[0], ambiguousOptions: resolved.map(c => ({ label: c.displayName, lat: c.lat, lon: c.lon })) };
+  }
+  return { point: resolved[0], ambiguousOptions: null };
+}
+
+// POST { text } → parsed commute + resolved coordinates
+app.post('/api/parse', async (req, res, next) => { try {
+  const { text, region } = req.body;
+  if (!text || !text.trim()) return res.status(400).json({ ok: false, error: 'text is required' });
+  const reg = (region && region.trim()) || 'Hyderabad, Telangana, India';
+
+  const parsed = await parseCommuteWithTools(text, reg);
+  if (!parsed.ok) return res.status(502).json(parsed);
+
+  // Always runs resolvePoint(), even when the parser already returned a confident
+  // point of its own — per the mandatory-Maps rule, a prior confident result is not an
+  // exception to skip the check on.
+  const origin = await resolvePoint(parsed.origin, reg);
+  const dest = await resolvePoint(parsed.destination, reg);
+
+  res.json({ ...parsed, originPoint: origin.point, destPoint: dest.point, originAmbiguous: origin.ambiguousOptions, destAmbiguous: dest.ambiguousOptions });
+  } catch (e) { next(e); }
+});
+
+// POST { profiles: [taker, giver] } → route-aware match score. Order matters — matching
+// is asymmetric, so profiles[0] is always treated as the taker (rider), profiles[1] as
+// the giver (driver) whose route the taker is checked against.
+app.post('/api/match', async (req, res, next) => { try {
+  const { profiles } = req.body;
+  if (!Array.isArray(profiles) || profiles.length !== 2) {
+    return res.status(400).json({ ok: false, error: 'profiles must be [taker, giver]' });
+  }
+  const result = await scoreRouteMatch(profiles[0], profiles[1]);
+  res.json({ ok: true, ...result });
+  } catch (e) { next(e); }
+});
+
+// In-memory store for the single-box flow — post as taker (rider) or giver (driver),
+// gets checked against the opposite list automatically. Prototype only, resets on restart.
+const board = { taker: [], giver: [] };
+
+// POST { text, role } → parses + geocodes + auto-checks against the opposite role's postings
+app.post('/api/submit', async (req, res, next) => { try {
+  const { text, role, region, overrides } = req.body;
+  if (!text || !text.trim()) return res.status(400).json({ ok: false, error: 'text is required' });
+  if (role !== 'taker' && role !== 'giver') return res.status(400).json({ ok: false, error: 'role must be "taker" or "giver"' });
+  const reg = (region && region.trim()) || 'Hyderabad, Telangana, India';
+
+  const parsed = await parseCommuteWithTools(text, reg);
+  if (!parsed.ok) return res.status(502).json(parsed);
+
+  // Model couldn't tell which of several real places the message meant (e.g. a bare
+  // "TCS" with multiple campuses in the region) — ask the user instead of guessing.
+  // Nothing gets stored on the board yet; the frontend resubmits once the user picks.
+  if (parsed.needsClarification) {
+    return res.json({
+      ok: false,
+      needsClarification: true,
+      field: parsed.needsClarification.field,
+      options: parsed.needsClarification.options,
+      error: 'multiple places matched — pick one',
+    });
+  }
+
+  // When the user already picked a point from a previous needsClarification round,
+  // use it directly instead of re-resolving — real bug found in testing: re-parsing
+  // the same text (even with an appended text hint) just re-extracts the same bare
+  // place name and re-triggers the identical ambiguity, since the model doesn't
+  // reliably fold a hint into a more specific extracted string. A direct coordinate
+  // override sidesteps needing the model to notice anything at all.
+  const origin = overrides?.origin
+    ? { point: { lat: overrides.origin.lat, lon: overrides.origin.lon, displayName: overrides.origin.label }, ambiguousOptions: null }
+    : await resolvePoint(parsed.origin, reg);
+  const dest = overrides?.destination
+    ? { point: { lat: overrides.destination.lat, lon: overrides.destination.lon, displayName: overrides.destination.label }, ambiguousOptions: null }
+    : await resolvePoint(parsed.destination, reg);
+
+  // Geocoding-level ambiguity (real cross-source disagreement, e.g. "Yamjal") — same
+  // handling as the parser's own needsClarification above, just caught one layer
+  // later, since Google's ranking alone doesn't surface this kind of ambiguity for
+  // the AI to reason about in the first place.
+  if (origin.ambiguousOptions) {
+    return res.json({ ok: false, needsClarification: true, field: 'origin', options: origin.ambiguousOptions, error: 'multiple places matched for your pickup — pick one' });
+  }
+  if (dest.ambiguousOptions) {
+    return res.json({ ok: false, needsClarification: true, field: 'destination', options: dest.ambiguousOptions, error: 'multiple places matched for your drop — pick one' });
+  }
+
+  // "via" is optional and best-effort (a route hint, not a required field like
+  // origin/destination) — resolve it if present, but don't block the whole
+  // submission over it being ambiguous; just take the top real candidate.
+  const viaPoint = parsed.via ? (await resolvePoint(parsed.via, reg)).point : null;
+
+  const originPoint = origin.point, destPoint = dest.point;
+  const profile = { ...parsed, originPoint, destPoint, viaPoint, postedAt: Date.now() };
+
+  const missing = [];
+  if (!profile.originPoint) missing.push(parsed.origin ? `couldn't locate "${parsed.origin}"` : 'no pickup point in your message');
+  if (!profile.destPoint) missing.push(parsed.destination ? `couldn't locate "${parsed.destination}"` : 'no drop point in your message');
+  if (missing.length) {
+    return res.json({ ok: false, needsInfo: true, error: missing.join(' · '), parsed: profile });
+  }
+
+  // Matching is asymmetric (taker's pickup/dropoff checked against the giver's route),
+  // so which side is "new" determines argument order, not just which list to scan.
+  const opposite = role === 'taker' ? 'giver' : 'taker';
+  const scored = await Promise.all(
+    board[opposite].map(async candidate => {
+      const [taker, giver] = role === 'taker' ? [profile, candidate] : [candidate, profile];
+      return { candidate, ...(await scoreRouteMatch(taker, giver)) };
+    })
+  );
+  const rank = { 'strong match': 0, 'possible match': 1, 'weak match': 2 };
+  const matches = scored
+    .sort((a, b) => (rank[a.verdict] - rank[b.verdict]) || ((a.timeGapMin ?? 9999) - (b.timeGapMin ?? 9999)))
+    .slice(0, 3);
+
+  board[role].push(profile);
+
+  // Preview of the just-submitted person's own route — lets the frontend show a map
+  // even before any match exists. Best-effort only (map is a visual aid, not scoring),
+  // so a routing failure here shouldn't fail the whole submit.
+  const ownRoute = await getRoute(profile.originPoint, profile.destPoint).catch(() => null);
+
+  res.json({ ok: true, parsed: profile, matches, routeCoordinates: ownRoute?.coordinates ?? null });
+  } catch (e) { next(e); }
+});
+
+// Express 4 does not catch rejected async handlers — one unhandled rejection kills the
+// whole process (happened live: an IPv6 EHOSTUNREACH from Nominatim took the server down).
+app.use((err, req, res, next) => {
+  console.error('[handler error]', err);
+  res.status(500).json({ ok: false, error: 'internal: ' + (err?.message || 'unknown') });
+});
+
+process.on('unhandledRejection', err => console.error('[unhandled rejection]', err));
+
+const port = process.env.PORT || 4100;
+app.listen(port, () => console.log(`plains-carpool prototype on http://localhost:${port}`));

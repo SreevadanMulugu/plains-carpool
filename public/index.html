@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Plains Carpool</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<header>
+  <svg width="20" height="13" viewBox="0 0 14 9" fill="none">
+    <rect x="3" y="0" width="8" height="1.8" rx="0.9" fill="#3B82F6" fill-opacity="0.48"/>
+    <rect x="1.5" y="3.6" width="11" height="1.8" rx="0.9" fill="#3B82F6" fill-opacity="0.75"/>
+    <rect x="0" y="7.2" width="14" height="1.8" rx="0.9" fill="#3B82F6"/>
+  </svg>
+  <h1>Plains Carpool</h1>
+</header>
+
+<main class="single">
+  <input id="region" class="region" placeholder="your city — e.g. Hyderabad, Telangana, India" />
+
+  <div class="toggle" id="roleToggle">
+    <button class="toggle-opt active" data-role="taker">I need a ride</button>
+    <button class="toggle-opt" data-role="giver">I'm driving</button>
+  </div>
+
+  <textarea id="box" placeholder="just paste or type it however you'd say it — e.g. &quot;leaving gachibowli around 9 for hitech city tomorrow&quot;"></textarea>
+
+  <button id="post">Post</button>
+
+  <div id="map"></div>
+  <div id="out"></div>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
