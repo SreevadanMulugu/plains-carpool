@@ -17,6 +17,15 @@
 </header>
 
 <main class="single">
+  <div id="onboarding" class="panel">
+    <h2>one-time setup</h2>
+    <input id="name" class="region" placeholder="your name" />
+    <input id="phone" class="region" placeholder="your phone number" />
+    <button id="saveContact">Continue</button>
+  </div>
+
+  <div id="app" style="display:none">
+  <div id="inbox"></div>
   <input id="region" class="region" placeholder="your city — e.g. Hyderabad, Telangana, India" />
 
   <div class="toggle" id="roleToggle">
@@ -30,6 +39,7 @@
 
   <div id="map"></div>
   <div id="out"></div>
+  </div>
 </main>
 
 <script src="app.js"></script>

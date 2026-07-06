@@ -1,6 +1,65 @@
 let role = 'taker';
 let lastText = ''; // cached so a disambiguation click can resubmit the original message with a clause appended
 
+// One-time identity capture — name+phone are sent with every submit for server-side
+// dedup/notifications, but never shown to a matched counterpart (see server.js). Once
+// saved, this panel never reappears — matches the "3-tap, minimal friction" model.
+const onboardingEl = document.getElementById('onboarding');
+const appEl = document.getElementById('app');
+
+function getContact() {
+  const raw = localStorage.getItem('pc_contact');
+  return raw ? JSON.parse(raw) : null;
+}
+
+if (getContact()) {
+  onboardingEl.style.display = 'none';
+  appEl.style.display = 'block';
+}
+
+document.getElementById('saveContact').addEventListener('click', () => {
+  const name = document.getElementById('name').value.trim();
+  const phone = document.getElementById('phone').value.trim();
+  if (!phone) return;
+  localStorage.setItem('pc_contact', JSON.stringify({ name, phone }));
+  onboardingEl.style.display = 'none';
+  appEl.style.display = 'block';
+  checkInbox();
+});
+
+// "You have match updates" — this IS the notification system (no real push/SMS/email
+// exists yet, deliberately; see lib/cron.js). Surfaces whatever the daily re-match job
+// found changed since this person last opened the app.
+async function checkInbox() {
+  const contact = getContact();
+  if (!contact) return;
+  const res = await fetch(`/api/inbox?phone=${encodeURIComponent(contact.phone)}`);
+  const data = await res.json();
+  const inboxEl = document.getElementById('inbox');
+  if (!data.ok || !data.notifications.length) { inboxEl.innerHTML = ''; return; }
+
+  const n = data.notifications.length;
+  inboxEl.innerHTML = `<div class="result-card"><span class="pill strong">${n} match update${n > 1 ? 's' : ''}</span> tap to view</div>`;
+  inboxEl.querySelector('.result-card').addEventListener('click', () => {
+    const out = document.getElementById('out');
+    out.innerHTML = data.notifications.map(m => `
+      <div class="result-card">
+        <span class="pill strong">${m.verdict}</span>
+        <div class="row" style="margin-top:8px"><span class="label">route</span><span class="value">${m.candidate.origin ?? '?'} → ${m.candidate.destination ?? '?'}</span></div>
+        ${m.vehicle ? `<div class="row"><span class="label">look for</span><span class="value">${m.vehicle}</span></div>` : ''}
+        ${m.pickupPin ? `<div class="row"><span class="label">your pickup code</span><span class="value">${m.pickupPin}</span></div>` : ''}
+      </div>`).join('');
+    fetch('/api/inbox/ack', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: data.notifications.map(m => m.id) }),
+    });
+    inboxEl.innerHTML = '';
+  });
+}
+
+if (getContact()) checkInbox();
+
 // Google Maps JS API, loaded lazily with the card-free Demo Key served from the
 // backend (never hardcoded into this static file) — this key is explicitly scoped by
 // Google for client-side rendering, unlike a billing-backed key.
@@ -83,12 +142,12 @@ async function submit(text, overrides) {
 
   lastText = text;
   btn.disabled = true;
-  out.innerHTML = `<div class="result-card">reading it…</div>`;
+  out.innerHTML = `<div class="result-card loading"><span class="spinner"></span> reading it…</div>`;
 
   const res = await fetch('/api/submit', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, role, region: regionEl.value.trim(), overrides }),
+    body: JSON.stringify({ text, role, region: regionEl.value.trim(), overrides, contact: getContact() }),
   });
   const data = await res.json();
   btn.disabled = false;
@@ -131,6 +190,20 @@ async function submit(text, overrides) {
   } else {
     for (const m of data.matches) {
       const pillClass = m.verdict === 'strong match' ? 'strong' : m.verdict === 'possible match' ? 'possible' : 'weak';
+      // Uber-style, no phone numbers: taker sees the giver's vehicle (to spot the car)
+      // and their own pickup PIN (to read aloud at boarding); giver gets a spot to
+      // enter that PIN to confirm the right person boarded. Never shown: name/phone.
+      const identityBlock = m.verdict === 'weak match' ? '' : role === 'taker'
+        ? `
+          ${m.candidate.vehicle ? `<div class="row"><span class="label">look for</span><span class="value">${m.candidate.vehicle}</span></div>` : ''}
+          ${m.pickupPin ? `<div class="row"><span class="label">your pickup code</span><span class="value">${m.pickupPin}</span></div>` : ''}
+        `
+        : `
+          <div class="row confirm-row">
+            <input class="pin-input" data-taker-id="${m.candidate.id}" placeholder="rider's code" maxlength="4" inputmode="numeric" />
+            <button class="confirm-btn" data-taker-id="${m.candidate.id}">Confirm pickup</button>
+          </div>
+        `;
       html += `
         <div class="result-card">
           <span class="pill ${pillClass}">${m.verdict}</span>
@@ -141,6 +214,7 @@ async function submit(text, overrides) {
           <div class="row"><span class="label">driver reaches you at</span><span class="value">${m.etaAtPickup ?? 'unknown'}</span></div>
           ` : ''}
           <div class="row"><span class="label">time gap</span><span class="value">${m.timeGapMin != null ? m.timeGapMin + ' min' : 'unknown'}</span></div>
+          ${identityBlock}
           ${m.flags?.length ? `<div class="flags">${m.flags.join(' · ')}</div>` : ''}
         </div>`;
     }
@@ -148,6 +222,25 @@ async function submit(text, overrides) {
 
   out.innerHTML = html;
   document.getElementById('box').value = '';
+
+  if (role === 'giver') {
+    out.querySelectorAll('.confirm-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const takerId = btn.dataset.takerId;
+        const pin = out.querySelector(`.pin-input[data-taker-id="${takerId}"]`).value.trim();
+        if (!pin) return;
+        const r = await fetch('/api/confirm-pickup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ giverProfileId: p.id, takerProfileId: takerId, pin }),
+        });
+        const result = await r.json();
+        btn.parentElement.innerHTML = result.ok
+          ? '<span class="pill strong">pickup confirmed</span>'
+          : '<span class="pill error">wrong code, try again</span>';
+      });
+    });
+  }
 
   // Prefer previewing the top match's route (the giver's real path, whichever side
   // that is) — more informative than the submitter's own leg alone, since it's what

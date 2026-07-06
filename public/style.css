@@ -170,3 +170,38 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   display: none; /* shown once a route/points exist */
   background: var(--bg-surface);
 }
+
+.loading { display: flex; align-items: center; gap: 10px; }
+.spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  animation: pc-spin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+@keyframes pc-spin { to { transform: rotate(360deg); } }
+
+.confirm-row { display: flex; gap: 8px; margin-top: 10px; }
+.pin-input {
+  flex: 1;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  font-size: 14px;
+  font-family: inherit;
+  letter-spacing: 2px;
+}
+.confirm-btn {
+  margin: 0;
+  background: var(--ink);
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.confirm-btn:hover { background: var(--accent); }

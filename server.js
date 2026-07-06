@@ -10,6 +10,8 @@ import { parseCommuteWithOpenAITools as parseCommuteWithTools } from './lib/ai.j
 import { geocodeCandidates, haversineKm, resolveAreaIfBare } from './lib/geocode.js';
 import { scoreRouteMatch } from './lib/match.js';
 import { getRoute } from './lib/route.js';
+import * as db from './lib/db.js';
+import { startDailyMatchJob, runDailyMatchJob } from './lib/cron.js';
 
 const app = express();
 app.use(express.json());
@@ -21,6 +23,26 @@ app.use(express.static('public'));
 // unlike a billing-backed key.
 app.get('/api/config', (req, res) => {
   res.json({ googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || null });
+});
+
+// GET /api/inbox?phone=... → unseen match updates for this identity, so a recurring
+// commuter sees "what changed" the next time they open the app instead of needing any
+// real push/SMS/email transport (deliberately not built — see lib/cron.js/plan notes).
+app.get('/api/inbox', (req, res, next) => { try {
+  const { phone } = req.query;
+  if (!phone) return res.status(400).json({ ok: false, error: 'phone is required' });
+  const identity = db.getOrCreateIdentity(phone);
+  res.json({ ok: true, notifications: identity ? db.getUnseenNotifications(identity.id) : [] });
+  } catch (e) { next(e); }
+});
+
+// POST { ids: [...] } → mark notifications as seen once the user has opened the inbox.
+app.post('/api/inbox/ack', (req, res, next) => { try {
+  const { ids } = req.body;
+  if (!Array.isArray(ids)) return res.status(400).json({ ok: false, error: 'ids must be an array' });
+  db.ackNotifications(ids);
+  res.json({ ok: true });
+  } catch (e) { next(e); }
 });
 
 // The "always verify via real Maps data, unconditionally" rule now lives inside
@@ -111,16 +133,21 @@ app.post('/api/match', async (req, res, next) => { try {
   } catch (e) { next(e); }
 });
 
-// In-memory store for the single-box flow — post as taker (rider) or giver (driver),
-// gets checked against the opposite list automatically. Prototype only, resets on restart.
-const board = { taker: [], giver: [] };
-
-// POST { text, role } → parses + geocodes + auto-checks against the opposite role's postings
+// POST { text, role, contact } → parses + geocodes + auto-checks against the opposite
+// role's postings. Persisted via lib/db.js (SQLite) — contact identity (name+phone) is
+// captured server-side for dedup and notifications ONLY; it is never shown to the
+// matched counterpart. What IS shown, Uber-style: the giver's vehicle description, and
+// a 4-digit pickup PIN the taker reads aloud and the giver enters to confirm boarding —
+// no phone numbers exchanged between two people who've never met.
 app.post('/api/submit', async (req, res, next) => { try {
-  const { text, role, region, overrides } = req.body;
+  const { text, role, region, overrides, contact } = req.body;
   if (!text || !text.trim()) return res.status(400).json({ ok: false, error: 'text is required' });
   if (role !== 'taker' && role !== 'giver') return res.status(400).json({ ok: false, error: 'role must be "taker" or "giver"' });
+  if (!contact?.phone) return res.status(400).json({ ok: false, error: 'contact.phone is required' });
   const reg = (region && region.trim()) || 'Hyderabad, Telangana, India';
+
+  const identity = db.getOrCreateIdentity(contact.phone, contact.name);
+  if (!identity) return res.status(400).json({ ok: false, error: 'invalid phone number' });
 
   const parsed = await parseCommuteWithTools(text, reg);
   if (!parsed.ok) return res.status(502).json(parsed);
@@ -177,28 +204,79 @@ app.post('/api/submit', async (req, res, next) => { try {
     return res.json({ ok: false, needsInfo: true, error: missing.join(' · '), parsed: profile });
   }
 
+  // Persist — upsertProfile dedups on (identity, role, route_fingerprint), fixing the
+  // confirmed real bug where repeated resubmissions of the same commute (paraphrased
+  // differently) created multiple near-identical stored entries.
+  const stored = db.upsertProfile(identity.id, { ...parsed, role }, { originPoint, destPoint, viaPoint }, reg);
+
   // Matching is asymmetric (taker's pickup/dropoff checked against the giver's route),
   // so which side is "new" determines argument order, not just which list to scan.
   const opposite = role === 'taker' ? 'giver' : 'taker';
   const scored = await Promise.all(
-    board[opposite].map(async candidate => {
-      const [taker, giver] = role === 'taker' ? [profile, candidate] : [candidate, profile];
+    db.getActiveProfiles(opposite).map(async candidate => {
+      const [taker, giver] = role === 'taker' ? [stored, candidate] : [candidate, stored];
       return { candidate, ...(await scoreRouteMatch(taker, giver)) };
     })
   );
   const rank = { 'strong match': 0, 'possible match': 1, 'weak match': 2 };
-  const matches = scored
-    .sort((a, b) => (rank[a.verdict] - rank[b.verdict]) || ((a.timeGapMin ?? 9999) - (b.timeGapMin ?? 9999)))
-    .slice(0, 3);
+  const ranked = scored.sort((a, b) => (rank[a.verdict] - rank[b.verdict]) || ((a.timeGapMin ?? 9999) - (b.timeGapMin ?? 9999)));
 
-  board[role].push(profile);
+  // Real matches get a persisted PIN (Uber-style pickup confirmation) instead of ever
+  // exposing either party's phone number — the taker reads their PIN aloud at pickup,
+  // the giver enters it to confirm the right person boarded. Never shown: name/phone.
+  // originPoint/destPoint ARE kept (needed for the map preview) — only identity fields
+  // (name/phone) are the sensitive ones being withheld here.
+  const matches = ranked.slice(0, 3).map(m => {
+    const candidateView = {
+      id: m.candidate.id, origin: m.candidate.origin, destination: m.candidate.destination,
+      originPoint: m.candidate.originPoint, destPoint: m.candidate.destPoint,
+    };
+    if (m.verdict === 'weak match') {
+      db.expireNotificationIfExists(stored.id, m.candidate.id);
+      return { ...m, candidate: candidateView };
+    }
+    const bucket = m.timeGapMin != null ? Math.round(m.timeGapMin / 5) * 5 : 'null';
+    const { pickupPin } = db.upsertNotificationIfChanged(stored.id, m.candidate.id, m.verdict, `${m.verdict}|${bucket}`);
+    if (role === 'taker') {
+      // The candidate is a giver — show their vehicle (to spot the car) and this
+      // taker's own pickup PIN (theirs to read aloud, never the giver's to see).
+      candidateView.vehicle = m.candidate.vehicle;
+      m.pickupPin = pickupPin;
+    }
+    return { ...m, candidate: candidateView };
+  });
 
   // Preview of the just-submitted person's own route — lets the frontend show a map
   // even before any match exists. Best-effort only (map is a visual aid, not scoring),
   // so a routing failure here shouldn't fail the whole submit.
   const ownRoute = await getRoute(profile.originPoint, profile.destPoint).catch(() => null);
 
-  res.json({ ok: true, parsed: profile, matches, routeCoordinates: ownRoute?.coordinates ?? null });
+  res.json({ ok: true, parsed: { ...profile, id: stored.id }, matches, routeCoordinates: ownRoute?.coordinates ?? null });
+  } catch (e) { next(e); }
+});
+
+// POST { giverProfileId, takerProfileId, pin } → the giver, at pickup, enters the code
+// the taker reads aloud — confirms the right person boarded without either party ever
+// having exchanged a phone number.
+app.post('/api/confirm-pickup', (req, res, next) => { try {
+  const { giverProfileId, takerProfileId, pin } = req.body;
+  if (!giverProfileId || !takerProfileId || !pin) {
+    return res.status(400).json({ ok: false, error: 'giverProfileId, takerProfileId, and pin are required' });
+  }
+  const result = db.confirmPickup(giverProfileId, takerProfileId, pin);
+  res.json(result);
+  } catch (e) { next(e); }
+});
+
+// Manual trigger for the daily re-match job — pilot-stage testing convenience only,
+// NOT real access control (the whole app has no endpoint auth yet, an accepted risk
+// while this stays inside a small trusted group).
+app.post('/api/admin/run-daily-match', async (req, res, next) => { try {
+  if (process.env.ADMIN_TOKEN && req.headers['x-admin-token'] !== process.env.ADMIN_TOKEN) {
+    return res.status(403).json({ ok: false, error: 'forbidden' });
+  }
+  const result = await runDailyMatchJob();
+  res.json({ ok: true, ...result });
   } catch (e) { next(e); }
 });
 
@@ -213,3 +291,4 @@ process.on('unhandledRejection', err => console.error('[unhandled rejection]', e
 
 const port = process.env.PORT || 4100;
 app.listen(port, () => console.log(`plains-carpool prototype on http://localhost:${port}`));
+startDailyMatchJob();
