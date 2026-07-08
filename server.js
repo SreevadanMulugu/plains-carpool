@@ -19,6 +19,19 @@ const app = express();
 app.use(express.json());
 app.use(express.static('public'));
 
+// During commute hours (IST 6–10am, 4–8pm), piggyback pre-departure check on any API call.
+// This gives "good enough" delivery on Vercel Hobby (which only allows daily crons) as long
+// as any user makes any API request in the 5-min notification window — likely at pilot scale.
+// For guaranteed delivery, set up an external 1-minute cron via cron-job.org pointing at
+// POST /api/admin/pre-departure-check with header X-Admin-Token: <ADMIN_TOKEN>.
+app.use('/api', (req, res, next) => {
+  const h = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' })).getHours();
+  if ((h >= 6 && h < 10) || (h >= 16 && h < 20)) {
+    runPreDepartureCheck().catch(() => {});
+  }
+  next();
+});
+
 // Serves the Maps key + VAPID public key to the frontend.
 // The VAPID public key is intentionally public (it's the P-256 EC public half of a key pair;
 // only the private key needs protecting). It's required for subscribing to push.
