@@ -423,6 +423,24 @@ app.post('/api/submit', async (req, res, next) => { try {
   } catch (e) { next(e); }
 });
 
+// GET /api/giver/pickups?profileId=X → taker pickup coords for the giver's live map
+app.get('/api/giver/pickups', async (req, res, next) => { try {
+  const { profileId } = req.query;
+  if (!profileId) return res.status(400).json({ ok: false, error: 'profileId required' });
+  const takers = await db.getMatchedTakersForGiver(profileId);
+  res.json({
+    ok: true,
+    pickups: takers
+      .filter(t => t.origin_lat != null)
+      .map(t => ({
+        lat: t.origin_lat,
+        lon: t.origin_lon,
+        label: t.taker_name ? t.taker_name.split(' ')[0] : 'Pickup',
+      })),
+  });
+  } catch (e) { next(e); }
+});
+
 // POST { giverProfileId, takerProfileId } → one-tap boarding confirmation for colleague carpool.
 // No PIN required — known colleagues in a trusted pool don't need to verify each other
 // like strangers on Uber. If a PIN IS provided (future use / edge case), still validate it.

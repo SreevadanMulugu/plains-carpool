@@ -614,20 +614,32 @@ async function handleDepartureStart(profileId) {
     center: { lat: 17.4, lng: 78.4 },
   });
 
-  // Mark taker pickup points as waypoints on the map
-  const contact = getContact();
-  if (contact?.phone) {
-    fetch(`/api/inbox?phone=${encodeURIComponent(contact.phone)}`)
-      .then(r => r.json())
-      .then(data => {
-        for (const notif of (data.notifications || [])) {
-          if (!notif.takerConfirmed && !notif.vehicle) continue; // skip giver-side notifs
-          // We don't have pickup coords here — just label the route textually
-          // Real waypoint pins would need coords from the profile, which inbox doesn't return
-          // For now just show the text in the status line; full waypoint map is a follow-up
-        }
-      }).catch(() => {});
-  }
+  // Fetch and pin each taker's pickup point on the map
+  fetch(`/api/giver/pickups?profileId=${encodeURIComponent(profileId)}`)
+    .then(r => r.json())
+    .then(data => {
+      if (!data.ok || !data.pickups?.length) return;
+      const bounds = new google.maps.LatLngBounds();
+      data.pickups.forEach((p, i) => {
+        const pos = { lat: p.lat, lng: p.lon };
+        new google.maps.Marker({
+          position: pos,
+          map: journeyMapInstance,
+          label: { text: p.label, fontSize: '11px', fontWeight: 'bold' },
+          icon: {
+            path: google.maps.SymbolPath.CIRCLE,
+            scale: 10,
+            fillColor: '#10b981',
+            fillOpacity: 1,
+            strokeColor: '#fff',
+            strokeWeight: 2,
+          },
+          title: `Pickup: ${p.label}`,
+        });
+        bounds.extend(pos);
+      });
+      if (!bounds.isEmpty()) journeyMapInstance.fitBounds(bounds, 60);
+    }).catch(() => {});
 }
 
 let journeyMapInstance = null;
