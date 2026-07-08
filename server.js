@@ -32,6 +32,21 @@ app.get('/api/inbox', async (req, res, next) => { try {
   const { phone } = req.query;
   if (!phone) return res.status(400).json({ ok: false, error: 'phone is required' });
   const identity = await db.getOrCreateIdentity(phone);
+
+  // User-controlled refresh: opening the inbox re-scores this identity's own active
+  // profile(s) right now, rather than only ever reflecting the last nightly cron pass —
+  // gated by MATCH_REFRESH_COOLDOWN_MS so repeated opens don't re-hit the Routes API for
+  // nothing. Per-profile failures (e.g. a routing hiccup) shouldn't break the whole inbox.
+  if (identity) {
+    const now = Date.now();
+    const activeProfiles = await db.getActiveProfilesForIdentity(identity.id);
+    await Promise.all(
+      activeProfiles
+        .filter(p => now - (p.last_matched_at ?? 0) > MATCH_REFRESH_COOLDOWN_MS)
+        .map(p => matchAndNotify(p).catch(e => console.error('[inbox refresh]', e)))
+    );
+  }
+
   res.json({ ok: true, notifications: identity ? await db.getUnseenNotifications(identity.id) : [] });
   } catch (e) { next(e); }
 });
@@ -100,6 +115,57 @@ async function resolvePoint(placeName, region) {
   }
   return { point: resolved[0], ambiguousOptions: null };
 }
+
+// Shared by /api/submit (real-time, on a fresh post) and /api/inbox (on-demand refresh,
+// when a user reopens the app for an already-posted profile) — scores `stored` against
+// every currently-active profile on the opposite role, persists/expires notifications,
+// and returns the same `matches` shape both callers send to the frontend.
+async function matchAndNotify(stored) {
+  const opposite = stored.role === 'taker' ? 'giver' : 'taker';
+  const oppositeProfiles = await db.getActiveProfiles(opposite);
+  const scored = await Promise.all(
+    oppositeProfiles.map(async candidate => {
+      const [taker, giver] = stored.role === 'taker' ? [stored, candidate] : [candidate, stored];
+      return { candidate, ...(await scoreRouteMatch(taker, giver)) };
+    })
+  );
+  const rank = { 'strong match': 0, 'possible match': 1, 'weak match': 2 };
+  const ranked = scored.sort((a, b) => (rank[a.verdict] - rank[b.verdict]) || ((a.timeGapMin ?? 9999) - (b.timeGapMin ?? 9999)));
+
+  // Real matches get a persisted PIN (Uber-style pickup confirmation) instead of ever
+  // exposing either party's phone number — the taker reads their PIN aloud at pickup,
+  // the giver enters it to confirm the right person boarded. Never shown: name/phone.
+  // originPoint/destPoint ARE kept (needed for the map preview) — only identity fields
+  // (name/phone) are the sensitive ones being withheld here.
+  const matches = await Promise.all(ranked.slice(0, 3).map(async m => {
+    const candidateView = {
+      id: m.candidate.id, origin: m.candidate.origin, destination: m.candidate.destination,
+      originPoint: m.candidate.originPoint, destPoint: m.candidate.destPoint,
+    };
+    if (m.verdict === 'weak match') {
+      await db.expireNotificationIfExists(stored.id, m.candidate.id);
+      return { ...m, candidate: candidateView };
+    }
+    const bucket = m.timeGapMin != null ? Math.round(m.timeGapMin / 5) * 5 : 'null';
+    const { pickupPin } = await db.upsertNotificationIfChanged(stored.id, m.candidate.id, m.verdict, `${m.verdict}|${bucket}`);
+    if (stored.role === 'taker') {
+      // The candidate is a giver — show their vehicle (to spot the car) and this
+      // taker's own pickup PIN (theirs to read aloud, never the giver's to see).
+      candidateView.vehicle = m.candidate.vehicle;
+      m.pickupPin = pickupPin;
+    }
+    return { ...m, candidate: candidateView };
+  }));
+
+  await db.touchLastMatched(stored.id);
+  return matches;
+}
+
+// User-controlled refresh, not just the shared nightly sweep — but cooldown-gated so
+// rapid repeat inbox opens don't re-hit the Routes API for the same profile over and
+// over. 5 minutes is generous enough for "I just opened the app" to feel live, without
+// turning every page load into a full re-score of every opposite-role profile.
+const MATCH_REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
 
 // POST { text } → parsed commute + resolved coordinates
 app.post('/api/parse', async (req, res, next) => { try {
@@ -218,41 +284,7 @@ app.post('/api/submit', async (req, res, next) => { try {
 
   // Matching is asymmetric (taker's pickup/dropoff checked against the giver's route),
   // so which side is "new" determines argument order, not just which list to scan.
-  const opposite = role === 'taker' ? 'giver' : 'taker';
-  const oppositeProfiles = await db.getActiveProfiles(opposite);
-  const scored = await Promise.all(
-    oppositeProfiles.map(async candidate => {
-      const [taker, giver] = role === 'taker' ? [stored, candidate] : [candidate, stored];
-      return { candidate, ...(await scoreRouteMatch(taker, giver)) };
-    })
-  );
-  const rank = { 'strong match': 0, 'possible match': 1, 'weak match': 2 };
-  const ranked = scored.sort((a, b) => (rank[a.verdict] - rank[b.verdict]) || ((a.timeGapMin ?? 9999) - (b.timeGapMin ?? 9999)));
-
-  // Real matches get a persisted PIN (Uber-style pickup confirmation) instead of ever
-  // exposing either party's phone number — the taker reads their PIN aloud at pickup,
-  // the giver enters it to confirm the right person boarded. Never shown: name/phone.
-  // originPoint/destPoint ARE kept (needed for the map preview) — only identity fields
-  // (name/phone) are the sensitive ones being withheld here.
-  const matches = await Promise.all(ranked.slice(0, 3).map(async m => {
-    const candidateView = {
-      id: m.candidate.id, origin: m.candidate.origin, destination: m.candidate.destination,
-      originPoint: m.candidate.originPoint, destPoint: m.candidate.destPoint,
-    };
-    if (m.verdict === 'weak match') {
-      await db.expireNotificationIfExists(stored.id, m.candidate.id);
-      return { ...m, candidate: candidateView };
-    }
-    const bucket = m.timeGapMin != null ? Math.round(m.timeGapMin / 5) * 5 : 'null';
-    const { pickupPin } = await db.upsertNotificationIfChanged(stored.id, m.candidate.id, m.verdict, `${m.verdict}|${bucket}`);
-    if (role === 'taker') {
-      // The candidate is a giver — show their vehicle (to spot the car) and this
-      // taker's own pickup PIN (theirs to read aloud, never the giver's to see).
-      candidateView.vehicle = m.candidate.vehicle;
-      m.pickupPin = pickupPin;
-    }
-    return { ...m, candidate: candidateView };
-  }));
+  const matches = await matchAndNotify(stored);
 
   // Preview of the just-submitted person's own route — lets the frontend show a map
   // even before any match exists. Best-effort only (map is a visual aid, not scoring),
