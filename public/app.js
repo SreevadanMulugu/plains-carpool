@@ -1,56 +1,95 @@
 let role = 'taker';
-let lastText = ''; // cached so a disambiguation click can resubmit the original message with a clause appended
+let lastText = '';
 
-// One-time identity capture — name+phone are sent with every submit for server-side
-// dedup/notifications, but never shown to a matched counterpart (see server.js). Once
-// saved, this panel never reappears — matches the "3-tap, minimal friction" model.
-const onboardingEl = document.getElementById('onboarding');
-const appEl = document.getElementById('app');
-
+// ── Identity ─────────────────────────────────────────────────────────────────
 function getContact() {
   const raw = localStorage.getItem('pc_contact');
   return raw ? JSON.parse(raw) : null;
 }
 
+const onboardingEl = document.getElementById('onboarding');
+const appEl = document.getElementById('app');
+
 if (getContact()) {
   onboardingEl.style.display = 'none';
-  appEl.style.display = 'block';
+  appEl.hidden = false;
 }
 
 document.getElementById('saveContact').addEventListener('click', () => {
-  const name = document.getElementById('name').value.trim();
+  const name  = document.getElementById('name').value.trim();
   const phone = document.getElementById('phone').value.trim();
   if (!phone) return;
   localStorage.setItem('pc_contact', JSON.stringify({ name, phone }));
   onboardingEl.style.display = 'none';
-  appEl.style.display = 'block';
+  appEl.hidden = false;
   checkInbox();
+  setTimeout(() => ensurePushRegistered(), 500);
 });
 
-// "You have match updates" — this IS the notification system (no real push/SMS/email
-// exists yet, deliberately; see lib/cron.js). Surfaces whatever the daily re-match job
-// found changed since this person last opened the app.
+// ── IST clock ────────────────────────────────────────────────────────────────
+function tickClock() {
+  const el = document.getElementById('ist-clock');
+  if (el) el.textContent = new Date().toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+}
+tickClock();
+setInterval(tickClock, 15000);
+
+// ── Auto-grow textarea ───────────────────────────────────────────────────────
+const boxEl = document.getElementById('box');
+if (boxEl) {
+  boxEl.addEventListener('input', () => {
+    boxEl.style.height = 'auto';
+    boxEl.style.height = Math.min(boxEl.scrollHeight, 120) + 'px';
+  });
+}
+
+// ── Toast system ─────────────────────────────────────────────────────────────
+function showToast(title, body, type = 'info', duration = 4500) {
+  const container = document.getElementById('toasts');
+  if (!container) return;
+  const t = document.createElement('div');
+  t.className = `toast toast-${type}`;
+  t.innerHTML = body
+    ? `<div class="toast-title">${title}</div><div style="color:var(--ink-mid)">${body}</div>`
+    : `<div class="toast-title">${title}</div>`;
+  container.appendChild(t);
+  requestAnimationFrame(() => requestAnimationFrame(() => t.classList.add('toast-in')));
+  setTimeout(() => {
+    t.classList.add('toast-out');
+    t.addEventListener('transitionend', () => t.remove(), { once: true });
+  }, duration);
+}
+
+// ── Inbox ────────────────────────────────────────────────────────────────────
 async function checkInbox() {
   const contact = getContact();
   if (!contact) return;
   const res = await fetch(`/api/inbox?phone=${encodeURIComponent(contact.phone)}`);
   const data = await res.json();
 
-  // Store identity ID so push registration can use it without an extra round-trip
   if (data.identityId) {
     localStorage.setItem('pc_identity_id', data.identityId);
-    registerPush(data.identityId); // no-op if already registered
+    registerPush(data.identityId);
   }
 
   const inboxEl = document.getElementById('inbox');
   if (!data.ok || !data.notifications.length) { inboxEl.innerHTML = ''; return; }
 
-  const newCount = data.notifications.filter(m => m.isNew).length;
+  const newCount   = data.notifications.filter(m => m.isNew).length;
   const totalCount = data.notifications.length;
   const label = newCount > 0
     ? `${newCount} new match${newCount > 1 ? 'es' : ''}`
-    : `${totalCount} match option${totalCount > 1 ? 's' : ''}`;
-  inboxEl.innerHTML = `<div class="result-card pc-card-in"><span class="pill strong">${label}</span> tap to view & confirm</div>`;
+    : `${totalCount} match${totalCount > 1 ? 'es' : ''}`;
+
+  inboxEl.innerHTML = `
+    <div class="result-card strong-card pc-card-in" style="cursor:pointer">
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <span class="badge badge-strong">${label}</span>
+        <span style="font-size:12px;color:var(--ink-soft)">tap to view</span>
+      </div>
+    </div>`;
   inboxEl.querySelector('.result-card').addEventListener('click', () => {
     showMatchOptions(data.notifications, getContact());
     fetch('/api/inbox/ack', {
@@ -64,42 +103,45 @@ async function checkInbox() {
 
 if (getContact()) checkInbox();
 
-// Shows all match options for a taker (from inbox) with Confirm / Skip buttons.
-// Each notification has profileId (taker's) and matchedProfileId (giver's).
+// ── Match options (taker picks from all scored matches) ───────────────────────
 function showMatchOptions(notifications, contact) {
   const out = document.getElementById('out');
   if (!notifications.length) return;
 
-  // Only show taker-side notifications (role-aware: giver notifications have no pickupEtaTime)
-  const takerNotifs = notifications.filter(m => m.vehicle !== undefined || m.pickupEtaTime !== undefined || !m.vehicle);
-
-  out.innerHTML = takerNotifs.map((m, i) => {
-    const pillClass = m.verdict === 'strong match' ? 'strong' : 'possible';
-    const confirmed = m.takerConfirmed;
+  out.innerHTML = notifications.map((m, i) => {
+    const isStrong   = m.verdict === 'strong match';
+    const borderCls  = isStrong ? 'strong-card' : 'possible-card';
+    const badgeCls   = isStrong ? 'badge-strong' : 'badge-possible';
+    const confirmed  = m.takerConfirmed;
     return `
-      <div class="result-card" data-idx="${i}" style="${confirmed ? 'border-color:var(--accent)' : ''}">
-        <span class="pill ${pillClass}">${m.verdict}</span>
-        ${confirmed ? '<span class="pill strong" style="margin-left:6px">confirmed ✓</span>' : ''}
-        ${m.candidate.firstName ? `<div class="row" style="margin-top:8px"><span class="label">driver</span><span class="value">${m.candidate.firstName}</span></div>` : ''}
-        <div class="row"><span class="label">route</span><span class="value">${m.candidate.origin ?? '?'} → ${m.candidate.destination ?? '?'}</span></div>
-        ${m.vehicle ? `<div class="row"><span class="label">look for</span><span class="value">${m.vehicle}</span></div>` : ''}
-        ${m.pickupEtaTime ? `<div class="row"><span class="label">pickup time</span><span class="value">${m.pickupEtaTime}</span></div>` : ''}
+      <div class="result-card ${borderCls} ${confirmed ? 'confirmed-card' : ''}" data-idx="${i}">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:2px">
+          <span class="badge ${badgeCls}">${m.verdict}</span>
+          ${confirmed ? '<span class="badge badge-strong">confirmed ✓</span>' : ''}
+        </div>
+        <div class="route-ribbon">
+          <span class="r-dot r-dot-origin"></span>
+          <span class="r-place-name">${m.candidate?.origin ?? '?'}</span>
+          <span class="r-line"><span class="r-line-fill"></span></span>
+          <span class="r-place-name">${m.candidate?.destination ?? '?'}</span>
+          <span class="r-dot r-dot-dest"></span>
+        </div>
+        <div class="card-meta">
+          ${m.candidate?.firstName ? `<div class="meta-row"><span class="meta-label">Driver</span><span class="meta-value">${m.candidate.firstName}</span></div>` : ''}
+          ${m.vehicle ? `<div class="meta-row"><span class="meta-label">Look for</span><span class="meta-value">${m.vehicle}</span></div>` : ''}
+          ${m.pickupEtaTime ? `<div class="meta-row"><span class="meta-label">Pickup at</span><span class="meta-value" style="font-variant-numeric:tabular-nums;font-weight:700">${m.pickupEtaTime}</span></div>` : ''}
+        </div>
         ${!confirmed ? `
-        <div style="display:flex;gap:8px;margin-top:10px">
-          <button class="confirm-match-btn" data-profile-id="${m.profileId}" data-matched-id="${m.matchedProfileId}"
-            style="flex:1;background:var(--accent);margin:0">Confirm this ride</button>
-          <button class="skip-match-btn" data-profile-id="${m.profileId}" data-matched-id="${m.matchedProfileId}"
-            style="flex:0 0 auto;background:#6b7280;margin:0;padding:10px 14px">Skip</button>
+        <div class="btn-row">
+          <button class="btn btn-confirm confirm-match-btn" data-profile-id="${m.profileId}" data-matched-id="${m.matchedProfileId}">Confirm ride</button>
+          <button class="btn btn-skip skip-match-btn" data-profile-id="${m.profileId}" data-matched-id="${m.matchedProfileId}">Skip</button>
         </div>` : `
-        <div style="margin-top:8px;font-size:12px;color:var(--ink-soft)">
-          Giver will be notified when they start. You'll get GPS updates automatically.
-        </div>`}
+        <div style="margin-top:8px;font-size:12px;color:var(--ink-soft)">You'll get GPS updates when your driver leaves.</div>`}
       </div>`;
   }).join('');
 
   revealCards(out);
 
-  // Confirm
   out.querySelectorAll('.confirm-match-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
       btn.disabled = true; btn.textContent = 'Confirming…';
@@ -108,14 +150,14 @@ function showMatchOptions(notifications, contact) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ takerProfileId: btn.dataset.profileId, giverProfileId: btn.dataset.matchedId }),
       });
-      // Refresh to show confirmed state
       checkInbox();
-      out.innerHTML = '<div class="result-card"><span class="pill strong">Confirmed ✓</span> You\'ll get GPS updates when your driver leaves.</div>';
-      revealCards(out);
+      out.innerHTML = `<div class="result-card strong-card pc-card-in">
+        <span class="badge badge-strong">Confirmed ✓</span>
+        <div style="margin-top:8px;font-size:13px;color:var(--ink-soft)">You'll get GPS updates when your driver leaves.</div>
+      </div>`;
     });
   });
 
-  // Skip
   out.querySelectorAll('.skip-match-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
       btn.disabled = true; btn.textContent = '…';
@@ -124,31 +166,24 @@ function showMatchOptions(notifications, contact) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ takerProfileId: btn.dataset.profileId, giverProfileId: btn.dataset.matchedId }),
       });
-      // Remove this card and reload inbox
       btn.closest('.result-card').style.opacity = '0.3';
       setTimeout(() => checkInbox(), 800);
     });
   });
 }
 
-// Google Maps JS API, loaded lazily with the card-free Demo Key served from the
-// backend (never hardcoded into this static file) — this key is explicitly scoped by
-// Google for client-side rendering, unlike a billing-backed key.
+// ── Google Maps ───────────────────────────────────────────────────────────────
 let mapsReadyPromise = null;
 function loadGoogleMaps() {
   if (mapsReadyPromise) return mapsReadyPromise;
   mapsReadyPromise = fetch('/api/config').then(r => r.json()).then(cfg => {
     if (!cfg.googleMapsKey) throw new Error('no Google Maps key configured');
     return new Promise((resolve, reject) => {
-      // With loading=async, the script's own onload can fire before google.maps is
-      // actually ready to use — the documented-reliable signal is the `callback`
-      // param, which Google's loader invokes only once the library is fully usable.
       window.__pcMapsReady = resolve;
-      const script = document.createElement('script');
-      script.src = `https://maps.googleapis.com/maps/api/js?key=${cfg.googleMapsKey}&loading=async&callback=__pcMapsReady`;
-      script.async = true;
-      script.onerror = reject;
-      document.head.appendChild(script);
+      const s = document.createElement('script');
+      s.src = `https://maps.googleapis.com/maps/api/js?key=${cfg.googleMapsKey}&loading=async&callback=__pcMapsReady`;
+      s.async = true; s.onerror = reject;
+      document.head.appendChild(s);
     });
   });
   return mapsReadyPromise;
@@ -157,26 +192,18 @@ function loadGoogleMaps() {
 let map = null, mapMarkers = [], mapPolyline = null;
 
 function clearMapOverlays() {
-  mapMarkers.forEach(m => m.setMap(null));
-  mapMarkers = [];
+  mapMarkers.forEach(m => m.setMap(null)); mapMarkers = [];
   if (mapPolyline) { mapPolyline.setMap(null); mapPolyline = null; }
 }
 
-// Shows origin/destination markers and, if route coordinates are available, the
-// actual road-path polyline — not scoring, purely a visual preview so the user can
-// see at a glance whether a match's route makes sense.
 async function showRoutePreview({ originPoint, destPoint, routeCoordinates }) {
   const mapEl = document.getElementById('map');
   if (!originPoint && !destPoint) { mapEl.style.display = 'none'; return; }
-
   try { await loadGoogleMaps(); } catch { mapEl.style.display = 'none'; return; }
-
   mapEl.style.display = 'block';
   if (!map) map = new google.maps.Map(mapEl, { zoom: 11, center: { lat: 17.4, lng: 78.4 } });
-
   clearMapOverlays();
   const bounds = new google.maps.LatLngBounds();
-
   if (originPoint) {
     mapMarkers.push(new google.maps.Marker({ position: { lat: originPoint.lat, lng: originPoint.lon }, map, label: 'A', title: originPoint.displayName }));
     bounds.extend({ lat: originPoint.lat, lng: originPoint.lon });
@@ -186,18 +213,19 @@ async function showRoutePreview({ originPoint, destPoint, routeCoordinates }) {
     bounds.extend({ lat: destPoint.lat, lng: destPoint.lon });
   }
   if (routeCoordinates?.length) {
-    // route.js returns [lon, lat] pairs (GeoJSON order) — Maps wants {lat, lng}
     const path = routeCoordinates.map(([lon, lat]) => ({ lat, lng: lon }));
-    mapPolyline = new google.maps.Polyline({ path, map, strokeColor: '#3B82F6', strokeWeight: 4 });
+    mapPolyline = new google.maps.Polyline({ path, map, strokeColor: '#C84E17', strokeWeight: 3 });
     path.forEach(p => bounds.extend(p));
   }
   if (!bounds.isEmpty()) map.fitBounds(bounds, 40);
 }
 
+// ── Region ───────────────────────────────────────────────────────────────────
 const regionEl = document.getElementById('region');
 regionEl.value = localStorage.getItem('pc_region') || 'Hyderabad, Telangana, India';
 regionEl.addEventListener('change', () => localStorage.setItem('pc_region', regionEl.value.trim()));
 
+// ── Role toggle ───────────────────────────────────────────────────────────────
 document.querySelectorAll('.toggle-opt').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('.toggle-opt').forEach(b => b.classList.remove('active'));
@@ -206,23 +234,18 @@ document.querySelectorAll('.toggle-opt').forEach(btn => {
   });
 });
 
-// Real steps a submission actually goes through server-side (parse → geocode → route →
-// match) — cycling through them gives an honest sense of progress instead of a single
-// static label sitting there for however long the AI call takes (can genuinely run
-// 15-90s on a slow model run; see project memory on gemma4 non-determinism).
+// ── Thinking steps ───────────────────────────────────────────────────────────
 const THINKING_STEPS = [
-  'reading your message…',
-  'checking the map…',
-  'looking for a route…',
-  'scoring possible matches…',
+  'Reading your message…',
+  'Checking the map…',
+  'Finding a route…',
+  'Scoring matches…',
 ];
 
-// Staggered fade/slide-in for whatever result cards just got rendered — purely a visual
-// polish pass, doesn't touch any of the actual data/logic above it.
 function revealCards(container) {
   container.querySelectorAll('.result-card').forEach((card, i) => {
     card.classList.add('pc-card-in');
-    card.style.animationDelay = `${i * 60}ms`;
+    card.style.animationDelay = `${i * 55}ms`;
   });
 }
 
@@ -234,13 +257,14 @@ function startThinking(out) {
     i = (i + 1) % THINKING_STEPS.length;
     if (!textEl.isConnected) return clearInterval(timer);
     textEl.classList.remove('pc-fade-in');
-    void textEl.offsetWidth; // restart the CSS animation on the next tick
+    void textEl.offsetWidth;
     textEl.textContent = THINKING_STEPS[i];
     textEl.classList.add('pc-fade-in');
   }, 1800);
   return timer;
 }
 
+// ── Submit ────────────────────────────────────────────────────────────────────
 async function submit(text, overrides) {
   const out = document.getElementById('out');
   const btn = document.getElementById('post');
@@ -261,80 +285,100 @@ async function submit(text, overrides) {
 
   if (!data.ok) {
     if (data.needsClarification) {
-      const options = data.options.map((o, i) => `<button class="pill-option" data-idx="${i}">${o.label}</button>`).join('');
+      const options = data.options.map((o, i) =>
+        `<button class="pill-option" data-idx="${i}">${o.label}</button>`).join('');
       out.innerHTML = `
         <div class="result-card">
-          <span class="pill possible">which one?</span> ${data.error}
+          <span class="badge badge-info">Which one?</span>
+          <div style="margin-top:8px;font-size:13px;color:var(--ink-mid)">${data.error}</div>
           <div class="option-list">${options}</div>
         </div>`;
       revealCards(out);
       out.querySelectorAll('.pill-option').forEach(optBtn => {
         optBtn.addEventListener('click', () => {
           const chosen = data.options[Number(optBtn.dataset.idx)];
-          // Pass the chosen point directly rather than hoping the model notices a
-          // text hint and re-extracts a more specific name — confirmed real bug:
-          // for geocoding-level ambiguity (e.g. "Yamjal"), the model just re-extracts
-          // the same bare name every time regardless of an appended clause, so the
-          // same ambiguity re-triggers instead of resolving.
           submit(lastText, { ...overrides, [data.field]: chosen });
         });
       });
       return;
     }
-    const pill = data.needsInfo ? 'possible' : 'error';
-    const label = data.needsInfo ? 'need more info' : 'error';
-    out.innerHTML = `<div class="result-card"><span class="pill ${pill}">${label}</span> ${data.error}${data.needsInfo ? ' — add it and post again.' : ''}</div>`;
+    out.innerHTML = `
+      <div class="result-card">
+        <span class="badge ${data.needsInfo ? 'badge-possible' : 'badge-error'}">${data.needsInfo ? 'Need more info' : 'Error'}</span>
+        <div style="margin-top:8px;font-size:13px;color:var(--ink-mid)">${data.error}${data.needsInfo ? ' — add it and post again.' : ''}</div>
+      </div>`;
     revealCards(out);
     return;
   }
 
   const p = data.parsed;
+
+  // ── Parsed card ─────────────────────────────────────────────────────────────
   let html = `
-    <div class="result-card">
-      <div class="row"><span class="label">got it</span><span class="value">${p.origin ?? '?'} → ${p.destination ?? '?'} at ${p.time ?? '?'}</span></div>
+    <div class="result-card active-card">
+      <div class="card-meta">
+        <div class="meta-row">
+          <span class="meta-label">Departure</span>
+          <span class="meta-value" style="font-variant-numeric:tabular-nums;font-weight:700">${p.time ?? '?'}</span>
+        </div>
+      </div>
+      <div class="route-ribbon">
+        <span class="r-dot r-dot-origin"></span>
+        <span class="r-place-name">${p.origin ?? '?'}</span>
+        <span class="r-line"><span class="r-line-fill"></span></span>
+        <span class="r-place-name">${p.destination ?? '?'}</span>
+        <span class="r-dot r-dot-dest"></span>
+      </div>
     </div>`;
 
+  // ── No matches ───────────────────────────────────────────────────────────────
   if (data.matches.length === 0) {
-    html += `<div class="result-card">no ${role === 'taker' ? 'drivers' : 'riders'} posted yet — you'll get notified the moment one matches.</div>`;
+    html += `<div class="result-card" style="color:var(--ink-soft)">
+      No ${role === 'taker' ? 'drivers' : 'riders'} matched yet — you'll get notified when one does.
+    </div>`;
   } else {
     for (const m of data.matches) {
-      const pillClass = m.verdict === 'strong match' ? 'strong' : m.verdict === 'possible match' ? 'possible' : 'weak';
-      // Colleague carpool: taker sees giver's vehicle + expected pickup time.
-      // Giver sees the taker's first name and a one-tap "Picked up" button — no PIN code
-      // to exchange (that's Uber for strangers; these are known colleagues).
+      const isStrong    = m.verdict === 'strong match';
+      const isPossible  = m.verdict === 'possible match';
+      const borderCls   = isStrong ? 'strong-card' : isPossible ? 'possible-card' : '';
+      const badgeCls    = isStrong ? 'badge-strong' : isPossible ? 'badge-possible' : 'badge-weak';
+
       const identityBlock = m.verdict === 'weak match' ? '' : role === 'taker'
-        ? `
-          ${m.candidate.vehicle ? `<div class="row"><span class="label">look for</span><span class="value">${m.candidate.vehicle}</span></div>` : ''}
-          ${m.etaAtPickup ? `<div class="row"><span class="label">expected pickup</span><span class="value">${m.etaAtPickup}</span></div>` : ''}
-        `
-        : `
-          <div class="row" style="margin-top:8px">
-            <button class="confirm-btn" data-taker-id="${m.candidate.id}">Picked up ✓</button>
-          </div>
-        `;
+        ? `${m.candidate.vehicle ? `<div class="meta-row"><span class="meta-label">Look for</span><span class="meta-value">${m.candidate.vehicle}</span></div>` : ''}
+           ${m.etaAtPickup ? `<div class="meta-row"><span class="meta-label">Pickup at</span><span class="meta-value" style="font-variant-numeric:tabular-nums;font-weight:700">${m.etaAtPickup}</span></div>` : ''}`
+        : `<div class="btn-row" style="margin-top:10px">
+             <button class="btn btn-confirm confirm-btn" data-taker-id="${m.candidate.id}">Picked up ✓</button>
+           </div>`;
+
       html += `
-        <div class="result-card">
-          <span class="pill ${pillClass}">${m.verdict}</span>
-          <div class="row" style="margin-top:8px"><span class="label">route</span><span class="value">${m.candidate.origin ?? '?'} → ${m.candidate.destination ?? '?'}</span></div>
-          ${m.routeAware ? `
-          <div class="row"><span class="label">pickup off route</span><span class="value">${m.pickupOffRouteKm} km</span></div>
-          <div class="row"><span class="label">dropoff off route</span><span class="value">${m.dropoffOffRouteKm} km</span></div>
-          <div class="row"><span class="label">driver reaches you at</span><span class="value">${m.etaAtPickup ?? 'unknown'}</span></div>
-          ` : ''}
-          <div class="row"><span class="label">time gap</span><span class="value">${m.timeGapMin != null ? m.timeGapMin + ' min' : 'unknown'}</span></div>
-          ${identityBlock}
+        <div class="result-card ${borderCls}">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:2px">
+            <span class="badge ${badgeCls}">${m.verdict}</span>
+            ${m.etaAtPickup && role === 'giver' ? `<span class="meta-value" style="font-variant-numeric:tabular-nums;font-weight:700">${m.etaAtPickup}</span>` : ''}
+          </div>
+          <div class="route-ribbon">
+            <span class="r-dot r-dot-origin"></span>
+            <span class="r-place-name">${m.candidate.origin ?? '?'}</span>
+            <span class="r-line"><span class="r-line-fill"></span></span>
+            <span class="r-place-name">${m.candidate.destination ?? '?'}</span>
+            <span class="r-dot r-dot-dest"></span>
+          </div>
+          <div class="card-meta">
+            ${identityBlock}
+            ${m.timeGapMin != null ? `<div class="meta-row"><span class="meta-label">Time gap</span><span class="meta-value">${m.timeGapMin} min</span></div>` : ''}
+            ${m.routeAware && m.pickupOffRouteKm != null ? `<div class="meta-row"><span class="meta-label">Pickup detour</span><span class="meta-value">${m.pickupOffRouteKm} km</span></div>` : ''}
+          </div>
           ${m.flags?.length ? `<div class="flags">${m.flags.join(' · ')}</div>` : ''}
         </div>`;
     }
   }
 
-  // For givers with at least a possible match: show the "I'm Leaving" journey button
-  // so they can start sharing live location with one tap.
-  if (role === 'giver' && data.parsed?.id && data.matches.some(m => m.verdict !== 'weak match')) {
+  // ── Giver journey button ─────────────────────────────────────────────────────
+  if (role === 'giver' && p?.id && data.matches.some(m => m.verdict !== 'weak match')) {
     html += `
-      <div class="result-card" id="journeyCard">
-        <div style="font-size:13px;color:var(--ink-soft);margin-bottom:8px">When you leave, tap to share live location with your rider:</div>
-        <button id="leaveBtn" style="background:var(--accent);width:100%">I'm Leaving Now</button>
+      <div class="result-card active-card" id="journeyCard">
+        <div style="font-size:13px;color:var(--ink-soft);margin-bottom:2px">Share your live location when you leave:</div>
+        <button id="leaveBtn" class="btn btn-depart">I'm Leaving Now</button>
         <div id="locationStatus" style="font-size:12px;color:var(--ink-soft);margin-top:6px"></div>
       </div>`;
   }
@@ -342,65 +386,56 @@ async function submit(text, overrides) {
   out.innerHTML = html;
   revealCards(out);
   document.getElementById('box').value = '';
+  document.getElementById('box').style.height = 'auto';
 
-  // Wire up journey button after innerHTML is set
+  // Wire leave button
   const leaveBtn = document.getElementById('leaveBtn');
   if (leaveBtn) {
     leaveBtn.addEventListener('click', () => {
-      leaveBtn.disabled = true;
-      leaveBtn.textContent = 'Sharing location…';
-      startLocationSharing(data.parsed.id, document.getElementById('locationStatus'));
-      const stopBtn = document.createElement('button');
-      stopBtn.textContent = 'Stop Sharing';
-      stopBtn.style.cssText = 'background:#991B1B;width:100%;margin-top:8px';
-      stopBtn.addEventListener('click', () => {
-        stopLocationSharing(data.parsed.id);
-        document.getElementById('journeyCard').innerHTML = '<span class="pill strong">Location sharing stopped</span>';
-      });
-      document.getElementById('journeyCard').appendChild(stopBtn);
+      leaveBtn.disabled = true; leaveBtn.textContent = 'Sharing…';
+      handleDepartureStart(p.id);
     });
   }
 
+  // Wire pickup confirm buttons
   if (role === 'giver') {
     out.querySelectorAll('.confirm-btn').forEach(btn => {
       btn.addEventListener('click', async () => {
-        const takerId = btn.dataset.takerId;
-        // No PIN needed for colleague carpool — just a tap to confirm boarding
         const r = await fetch('/api/confirm-pickup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ giverProfileId: p.id, takerProfileId: takerId }),
+          body: JSON.stringify({ giverProfileId: p.id, takerProfileId: btn.dataset.takerId }),
         });
         const result = await r.json();
         btn.parentElement.innerHTML = result.ok
-          ? '<span class="pill strong">on board ✓</span>'
-          : '<span class="pill error">try again</span>';
+          ? '<span class="badge badge-strong">On board ✓</span>'
+          : '<span class="badge badge-error">Try again</span>';
       });
     });
   }
 
-  // Rolling countdown — shows "You leave in 2h 15m" after posting, updating every minute.
-  // Based on the AI-extracted departure time so the user can verify what the system parsed.
+  // ── Countdown card ───────────────────────────────────────────────────────────
   if (p.time) {
-    const [hh, mm] = (p.time.match(/(\d{1,2}):(\d{2})/) || [0,0,0]).slice(1).map(Number);
+    const [hh, mm] = (p.time.match(/(\d{1,2}):(\d{2})/) || [0, 0, 0]).slice(1).map(Number);
     if (!isNaN(hh)) {
+      out.insertAdjacentHTML('beforeend', `
+        <div class="result-card active-card">
+          <div class="countdown-display">
+            <div class="countdown-label">Leaving at ${p.time}</div>
+            <div class="countdown-time" id="deptCountdown">–:––</div>
+          </div>
+        </div>`);
       const updateCountdown = () => {
         const el = document.getElementById('deptCountdown');
         if (!el) return;
         const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-        const nowMin = now.getHours() * 60 + now.getMinutes();
-        const deptMin = hh * 60 + mm;
-        let diff = deptMin - nowMin;
-        if (diff < 0) diff += 1440; // next day
-        if (diff > 720) { el.textContent = ''; return; } // more than 12h away — hide
+        let diff = (hh * 60 + mm) - (now.getHours() * 60 + now.getMinutes());
+        if (diff < 0) diff += 1440;
+        if (diff > 720) { el.textContent = '–:––'; return; }
+        if (diff === 0) { el.textContent = 'NOW'; return; }
         const h = Math.floor(diff / 60), m = diff % 60;
-        el.textContent = diff === 0 ? 'Leaving now!' : `Leaving in ${h > 0 ? h + 'h ' : ''}${m}m`;
+        el.textContent = h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
       };
-      out.insertAdjacentHTML('beforeend',
-        `<div class="result-card" style="text-align:center">
-           <div style="font-size:11px;color:var(--ink-soft);margin-bottom:4px">Scheduled departure: ${p.time}</div>
-           <div id="deptCountdown" style="font-size:18px;font-weight:600;color:var(--accent)"></div>
-         </div>`);
       updateCountdown();
       const cdTimer = setInterval(() => {
         if (!document.getElementById('deptCountdown')) clearInterval(cdTimer);
@@ -409,15 +444,12 @@ async function submit(text, overrides) {
     }
   }
 
-  // Prefer previewing the top match's route (the giver's real path, whichever side
-  // that is) — more informative than the submitter's own leg alone, since it's what
-  // was actually scored. Falls back to the submitter's own origin→destination when
-  // there's no match yet.
+  // Route preview
   const top = data.matches[0];
   if (top) {
     showRoutePreview({
       originPoint: role === 'taker' ? top.candidate.originPoint : p.originPoint,
-      destPoint: role === 'taker' ? top.candidate.destPoint : p.destPoint,
+      destPoint:   role === 'taker' ? top.candidate.destPoint   : p.destPoint,
       routeCoordinates: top.routeCoordinates,
     });
   } else {
@@ -425,20 +457,18 @@ async function submit(text, overrides) {
   }
 }
 
-document.getElementById('post').addEventListener('click', () => submit(document.getElementById('box').value));
+document.getElementById('post').addEventListener('click', () => submit(boxEl.value));
 
-// ── Push notifications ──────────────────────────────────────────────────────
-
+// ── Push notifications ────────────────────────────────────────────────────────
 let _configCache = null;
 async function getConfig() {
   if (!_configCache) _configCache = fetch('/api/config').then(r => r.json());
   return _configCache;
 }
 
-function urlBase64ToUint8Array(base64String) {
-  const pad = '='.repeat((4 - base64String.length % 4) % 4);
-  const base64 = (base64String + pad).replace(/-/g, '+').replace(/_/g, '/');
-  const raw = atob(base64);
+function urlBase64ToUint8Array(b64) {
+  const pad  = '='.repeat((4 - b64.length % 4) % 4);
+  const raw  = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
   return Uint8Array.from([...raw].map(c => c.charCodeAt(0)));
 }
 
@@ -446,11 +476,9 @@ async function registerPush(identityId) {
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
   const cfg = await getConfig().catch(() => null);
   if (!cfg?.vapidPublicKey) return;
-
   try {
     const reg = await navigator.serviceWorker.register('/sw.js');
     await navigator.serviceWorker.ready;
-
     let sub = await reg.pushManager.getSubscription();
     if (!sub) {
       const permission = await Notification.requestPermission();
@@ -460,36 +488,20 @@ async function registerPush(identityId) {
         applicationServerKey: urlBase64ToUint8Array(cfg.vapidPublicKey),
       });
     }
-
     await fetch('/api/push/subscribe', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ identityId, subscription: sub.toJSON() }),
     });
-  } catch (e) {
-    console.warn('[push] registration failed', e);
-  }
+  } catch (e) { console.warn('[push]', e); }
 }
 
-// Called after login and on page load when already logged in
 async function ensurePushRegistered() {
-  const contact = getContact();
-  if (!contact) return;
-  // We need the identityId — fetch inbox which returns it indirectly by creating/fetching the identity
-  // A simpler approach: store identityId in localStorage after first submit/inbox hit
-  const cachedId = localStorage.getItem('pc_identity_id');
-  if (cachedId) await registerPush(cachedId);
+  const id = localStorage.getItem('pc_identity_id');
+  if (id) await registerPush(id);
 }
 
-// Patch saveContact to register push
-const _origSaveContact = document.getElementById('saveContact').onclick;
-document.getElementById('saveContact').addEventListener('click', () => {
-  // Give the contact save a moment to run, then try to register push
-  setTimeout(() => ensurePushRegistered(), 500);
-});
-
-// ── Location sharing (giver) ────────────────────────────────────────────────
-
+// ── Location sharing ──────────────────────────────────────────────────────────
 let locationTimer = null;
 
 function stopLocationSharing(profileId) {
@@ -503,10 +515,10 @@ function stopLocationSharing(profileId) {
 
 function startLocationSharing(profileId, statusEl) {
   if (!navigator.geolocation) {
-    if (statusEl) statusEl.textContent = 'Location not supported on this device';
+    if (statusEl) statusEl.textContent = 'Location not supported';
     return;
   }
-  if (locationTimer) return; // already sharing
+  if (locationTimer) return;
 
   function sendUpdate(pos) {
     const { latitude: lat, longitude: lon } = pos.coords;
@@ -515,11 +527,10 @@ function startLocationSharing(profileId, statusEl) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ profileId, lat, lon }),
     }).catch(() => {});
-    if (statusEl) statusEl.textContent = `Sharing location · ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
+    if (statusEl) statusEl.textContent = `Live · ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
     updateJourneyMap(lat, lon);
   }
 
-  // Immediate first update
   navigator.geolocation.getCurrentPosition(
     pos => {
       sendUpdate(pos);
@@ -529,111 +540,94 @@ function startLocationSharing(profileId, statusEl) {
         body: JSON.stringify({ profileId, lat: pos.coords.latitude, lon: pos.coords.longitude }),
       }).catch(() => {});
     },
-    err => { if (statusEl) statusEl.textContent = 'Allow location to share with your rider'; },
+    () => { if (statusEl) statusEl.textContent = 'Allow location access to share with your rider'; },
     { enableHighAccuracy: true, timeout: 10000 }
   );
 
-  // Then every 30s
   locationTimer = setInterval(() => {
     navigator.geolocation.getCurrentPosition(sendUpdate, () => {}, { enableHighAccuracy: true, timeout: 10000 });
   }, 30_000);
 }
 
-// Service-worker message: notification tapped → refresh inbox or start journey
+// ── Service worker messages ───────────────────────────────────────────────────
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', e => {
     const { type, action, payload } = e.data || {};
-    if (type === 'NOTIF_ACTION') {
-      if (payload?.type === 'pre_departure' && (action === 'start' || !action)) {
-        handleDepartureStart(payload.giverProfileId);
-      } else if (payload?.type === 'here') {
-        // Taker: giver is here — highlight the inbox
-        const out = document.getElementById('out');
-        if (out) {
-          out.insertAdjacentHTML('afterbegin',
-            `<div class="result-card pc-card-in" style="border-color:var(--accent)">
-               <span class="pill strong">Your ride is here!</span> Head to pickup now.
-             </div>`);
-        }
-      } else if (payload?.type === 'journey_done') {
-        // Giver: auto-stopped — clear the journey card
-        const jc = document.getElementById('journeyCard');
-        if (jc) jc.innerHTML = '<span class="pill strong">Arrived — location sharing stopped ✓</span>';
-      } else {
-        checkInbox();
-      }
+    if (type !== 'NOTIF_ACTION') return;
+    if (payload?.type === 'pre_departure' && (action === 'start' || !action)) {
+      handleDepartureStart(payload.giverProfileId);
+    } else if (payload?.type === 'here') {
+      const out = document.getElementById('out');
+      if (out) out.insertAdjacentHTML('afterbegin', `
+        <div class="result-card active-card pc-card-in">
+          <span class="badge badge-active">Ride is here!</span>
+          <div style="margin-top:6px;font-size:13px">Head to your pickup point now.</div>
+        </div>`);
+    } else if (payload?.type === 'journey_done') {
+      const jc = document.getElementById('journeyCard');
+      if (jc) jc.innerHTML = '<span class="badge badge-strong">Arrived — location sharing stopped ✓</span>';
+    } else {
+      checkInbox();
     }
   });
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
-// Handle ?action=start_journey in URL (giver opened app via notification tap while app was closed)
+// URL action: giver opened app via pre-departure push tap
 (function handleUrlAction() {
   const params = new URLSearchParams(location.search);
   if (params.get('action') === 'start_journey') {
     const profileId = params.get('profileId');
-    if (profileId && getContact()) {
-      // Small delay so the app UI is fully rendered before starting
-      setTimeout(() => handleDepartureStart(profileId), 800);
-    }
-    history.replaceState(null, '', '/'); // clean up the URL
+    if (profileId && getContact()) setTimeout(() => handleDepartureStart(profileId), 800);
+    history.replaceState(null, '', '/');
   }
 })();
 
-// Called when giver confirms departure — shows a status card, live map, and starts GPS sharing.
-// The map tracks the giver's position in real-time and shows all taker pickup waypoints.
+// ── Journey card + giver live map ─────────────────────────────────────────────
+let journeyMapInstance = null;
+
 async function handleDepartureStart(profileId) {
   if (!profileId || !getContact()) return;
   const out = document.getElementById('out');
 
   if (!document.getElementById('journeyCard')) {
     out.insertAdjacentHTML('afterbegin', `
-      <div class="result-card" id="journeyCard">
-        <span class="pill strong">Journey started</span>
+      <div class="result-card active-card pc-card-in" id="journeyCard">
+        <span class="badge badge-active">Sharing live location</span>
         <div id="locationStatus" style="font-size:12px;color:var(--ink-soft);margin-top:6px">Starting GPS…</div>
-        <div id="journeyMap" style="width:100%;height:220px;border-radius:8px;margin-top:10px;background:var(--bg-surface);display:none"></div>
-        <button id="stopJourneyBtn" style="background:#991B1B;width:100%;margin-top:8px">Stop Sharing</button>
+        <div id="journeyMap" style="width:100%;height:220px;border-radius:8px;margin-top:10px;background:var(--surface);display:none"></div>
+        <button id="stopJourneyBtn" class="btn btn-stop">Stop sharing</button>
       </div>`);
     document.getElementById('stopJourneyBtn')?.addEventListener('click', () => {
       stopLocationSharing(profileId);
-      if (journeyMapInstance) { journeyMapInstance = null; }
-      document.getElementById('journeyCard').innerHTML = '<span class="pill strong">Location sharing stopped ✓</span>';
+      journeyMapInstance = null;
+      document.getElementById('journeyCard').innerHTML = '<span class="badge badge-strong">Location sharing stopped ✓</span>';
     });
   }
 
   startLocationSharing(profileId, document.getElementById('locationStatus'));
 
-  // Render live map for giver — shows their position + taker pickup pins
   try { await loadGoogleMaps(); } catch { return; }
   const mapEl = document.getElementById('journeyMap');
-  if (!mapEl || !google?.maps) return;
+  if (!mapEl || !window.google?.maps) return;
   mapEl.style.display = 'block';
   journeyMapInstance = new google.maps.Map(mapEl, {
     zoom: 13,
-    mapTypeControl: false, streetViewControl: false, fullscreenControl: false,
     center: { lat: 17.4, lng: 78.4 },
+    mapTypeControl: false, streetViewControl: false, fullscreenControl: false,
   });
 
-  // Fetch and pin each taker's pickup point on the map
   fetch(`/api/giver/pickups?profileId=${encodeURIComponent(profileId)}`)
     .then(r => r.json())
     .then(data => {
       if (!data.ok || !data.pickups?.length) return;
       const bounds = new google.maps.LatLngBounds();
-      data.pickups.forEach((p, i) => {
+      data.pickups.forEach(p => {
         const pos = { lat: p.lat, lng: p.lon };
         new google.maps.Marker({
-          position: pos,
-          map: journeyMapInstance,
+          position: pos, map: journeyMapInstance,
           label: { text: p.label, fontSize: '11px', fontWeight: 'bold' },
-          icon: {
-            path: google.maps.SymbolPath.CIRCLE,
-            scale: 10,
-            fillColor: '#10b981',
-            fillOpacity: 1,
-            strokeColor: '#fff',
-            strokeWeight: 2,
-          },
+          icon: { path: google.maps.SymbolPath.CIRCLE, scale: 10, fillColor: '#36965A', fillOpacity: 1, strokeColor: '#fff', strokeWeight: 2 },
           title: `Pickup: ${p.label}`,
         });
         bounds.extend(pos);
@@ -642,10 +636,6 @@ async function handleDepartureStart(profileId) {
     }).catch(() => {});
 }
 
-let journeyMapInstance = null;
-
-// Update the live map position as GPS updates come in
-const _origSendUpdate = null;
 function updateJourneyMap(lat, lng) {
   if (!journeyMapInstance) return;
   const pos = { lat, lng };
@@ -653,12 +643,255 @@ function updateJourneyMap(lat, lng) {
   if (!window._giverMarker) {
     window._giverMarker = new google.maps.Marker({
       position: pos, map: journeyMapInstance,
-      icon: { path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW, scale: 5, fillColor: '#3B82F6', fillOpacity: 1, strokeWeight: 1 },
-      title: 'You are here',
+      icon: { path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW, scale: 5, fillColor: '#E05A1E', fillOpacity: 1, strokeColor: '#fff', strokeWeight: 1 },
+      title: 'You',
     });
   } else {
     window._giverMarker.setPosition(pos);
   }
 }
 
+// ── Demo Mode ─────────────────────────────────────────────────────────────────
+const DEMO_WAYPOINTS = [
+  { lat: 17.4390, lng: 78.3634 }, // Gachibowli start
+  { lat: 17.4408, lng: 78.3658 },
+  { lat: 17.4428, lng: 78.3685 },
+  { lat: 17.4447, lng: 78.3710 }, // Priya pickup (HERE fires here)
+  { lat: 17.4457, lng: 78.3732 },
+  { lat: 17.4466, lng: 78.3749 },
+  { lat: 17.4474, lng: 78.3762 }, // HITEC City destination
+];
+
+let demoActive  = false;
+let demoTimers  = [];
+let demoMapInst = null;
+let demoMoveTimer = null;
+
+function setDemoProgress(pct) {
+  const el = document.getElementById('demo-bar-fill');
+  if (el) el.style.width = pct + '%';
+}
+
+function clearDemoTimers() {
+  demoTimers.forEach(clearTimeout);
+  demoTimers = [];
+  if (demoMoveTimer) { clearInterval(demoMoveTimer); demoMoveTimer = null; }
+}
+
+function demoAfter(ms, fn) {
+  demoTimers.push(setTimeout(fn, ms));
+}
+
+function startDemoMode() {
+  demoActive = true;
+  document.getElementById('demo-toggle').classList.add('active');
+  document.getElementById('demo-toggle').setAttribute('aria-pressed', 'true');
+  document.getElementById('demo-banner').hidden = false;
+  document.getElementById('content').classList.add('demo-open');
+  setDemoProgress(0);
+
+  // Bypass onboarding
+  document.getElementById('onboarding').style.display = 'none';
+  appEl.hidden = false;
+
+  // Pre-fill as giver
+  document.querySelector('.toggle-opt[data-role="giver"]').click();
+  boxEl.value = 'leaving gachibowli at 9:00 AM for hitech city';
+  boxEl.dispatchEvent(new Event('input'));
+
+  runDemoScript();
+}
+
+function stopDemoMode() {
+  demoActive = false;
+  clearDemoTimers();
+  demoMapInst = null;
+  window._giverMarker = null;
+
+  document.getElementById('demo-toggle').classList.remove('active');
+  document.getElementById('demo-toggle').setAttribute('aria-pressed', 'false');
+  document.getElementById('demo-banner').hidden = true;
+  document.getElementById('content').classList.remove('demo-open');
+  document.getElementById('out').innerHTML = '';
+  document.getElementById('inbox').innerHTML = '';
+  document.getElementById('map').style.display = 'none';
+  boxEl.value = '';
+  boxEl.style.height = 'auto';
+  setDemoProgress(0);
+}
+
+function runDemoScript() {
+  const out = document.getElementById('out');
+
+  // Step 1 — show parsed + match card immediately
+  setDemoProgress(10);
+  out.innerHTML = `
+    <div class="result-card active-card pc-card-in">
+      <div class="card-meta">
+        <div class="meta-row">
+          <span class="meta-label">Departure</span>
+          <span class="meta-value" style="font-variant-numeric:tabular-nums;font-weight:700">9:00 AM</span>
+        </div>
+      </div>
+      <div class="route-ribbon">
+        <span class="r-dot r-dot-origin"></span>
+        <span class="r-place-name">Gachibowli</span>
+        <span class="r-line"><span class="r-line-fill"></span></span>
+        <span class="r-place-name">HITEC City</span>
+        <span class="r-dot r-dot-dest"></span>
+      </div>
+    </div>
+    <div class="result-card strong-card pc-card-in" style="animation-delay:80ms">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:2px">
+        <span class="badge badge-strong">Strong match</span>
+        <span class="meta-value" style="font-variant-numeric:tabular-nums;font-weight:700">9:08 AM</span>
+      </div>
+      <div class="route-ribbon">
+        <span class="r-dot r-dot-origin"></span>
+        <span class="r-place-name">Narsingi Rd</span>
+        <span class="r-line"><span class="r-line-fill"></span></span>
+        <span class="r-place-name">HITEC City</span>
+        <span class="r-dot r-dot-dest"></span>
+      </div>
+      <div class="card-meta">
+        <div class="meta-row"><span class="meta-label">Rider</span><span class="meta-value">Priya S.</span></div>
+        <div class="meta-row"><span class="meta-label">Pickup detour</span><span class="meta-value">0.4 km off route</span></div>
+      </div>
+    </div>
+    <div class="result-card active-card pc-card-in" style="animation-delay:160ms">
+      <div class="countdown-display">
+        <div class="countdown-label">Leaving at 9:00 AM</div>
+        <div class="countdown-time" id="deptCountdown">47m</div>
+      </div>
+      <button class="btn btn-depart" id="demoDepartBtn" style="margin-top:12px">I'm Leaving Now</button>
+    </div>`;
+
+  // Tick the demo countdown fast for visual effect
+  let demoMins = 47;
+  const cdEl = document.getElementById('deptCountdown');
+  const cdTick = setInterval(() => {
+    demoMins = Math.max(0, demoMins - 1);
+    const el = document.getElementById('deptCountdown');
+    if (!el || !demoActive) { clearInterval(cdTick); return; }
+    el.textContent = demoMins > 0 ? `${demoMins}m` : 'NOW';
+  }, 350);
+  demoTimers.push(cdTick);
+
+  document.getElementById('demoDepartBtn')?.addEventListener('click', () => {
+    clearInterval(cdTick);
+    runDemoJourney();
+  });
+
+  // Step 2 — Priya confirms (2.5s after step 1)
+  demoAfter(2500, () => {
+    if (!demoActive) return;
+    setDemoProgress(28);
+    showToast('Priya confirmed your ride ✓', 'She\'ll be at Narsingi Rd. Pickup at 9:08 AM.', 'match', 5500);
+  });
+
+  // Step 3 — pre-departure push (5s)
+  demoAfter(5000, () => {
+    if (!demoActive) return;
+    setDemoProgress(42);
+    showToast('Time to leave in 5 min', 'Tap "I\'m Leaving Now" when you start. Priya is ready.', 'alert', 6000);
+  });
+}
+
+async function runDemoJourney() {
+  if (!demoActive) return;
+  clearDemoTimers();
+  setDemoProgress(55);
+  const out = document.getElementById('out');
+
+  out.insertAdjacentHTML('afterbegin', `
+    <div class="result-card active-card pc-card-in" id="journeyCard">
+      <span class="badge badge-active">Live — sharing location</span>
+      <div id="locationStatus" style="font-size:12px;color:var(--ink-soft);margin-top:6px">GPS active · 9:02 AM</div>
+      <div id="journeyMap" style="width:100%;height:220px;border-radius:8px;margin-top:10px;background:var(--surface)"></div>
+      <button class="btn btn-stop" style="margin-top:8px" onclick="stopDemoMode()">Stop sharing</button>
+    </div>`);
+
+  try { await loadGoogleMaps(); } catch { return; }
+  const mapEl = document.getElementById('journeyMap');
+  if (!mapEl || !window.google?.maps) return;
+
+  demoMapInst = new google.maps.Map(mapEl, {
+    zoom: 14,
+    center: DEMO_WAYPOINTS[0],
+    mapTypeControl: false, streetViewControl: false, fullscreenControl: false,
+  });
+
+  // Route polyline
+  new google.maps.Polyline({
+    path: DEMO_WAYPOINTS.map(w => ({ lat: w.lat, lng: w.lng })),
+    map: demoMapInst, strokeColor: '#C84E17', strokeWeight: 3, strokeOpacity: 0.65,
+  });
+
+  // Priya's pickup pin
+  new google.maps.Marker({
+    position: DEMO_WAYPOINTS[3], map: demoMapInst,
+    label: { text: 'Priya', fontSize: '11px', fontWeight: 'bold', color: '#fff' },
+    icon: { path: google.maps.SymbolPath.CIRCLE, scale: 12, fillColor: '#36965A', fillOpacity: 1, strokeColor: '#fff', strokeWeight: 2 },
+  });
+
+  // Destination pin
+  new google.maps.Marker({ position: DEMO_WAYPOINTS[6], map: demoMapInst, title: 'HITEC City' });
+
+  // Giver (you) marker
+  const giverMarker = new google.maps.Marker({
+    position: DEMO_WAYPOINTS[0], map: demoMapInst,
+    icon: { path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW, scale: 6, fillColor: '#C84E17', fillOpacity: 1, strokeColor: '#fff', strokeWeight: 2, rotation: 45 },
+    title: 'You (Ravi)',
+  });
+
+  // Simulate GPS movement — one waypoint every 1.4s
+  let wpIdx = 0;
+  demoMoveTimer = setInterval(() => {
+    if (!demoActive || wpIdx >= DEMO_WAYPOINTS.length - 1) {
+      clearInterval(demoMoveTimer);
+      return;
+    }
+    wpIdx++;
+    const pos = { lat: DEMO_WAYPOINTS[wpIdx].lat, lng: DEMO_WAYPOINTS[wpIdx].lng };
+    giverMarker.setPosition(pos);
+    demoMapInst.panTo(pos);
+
+    const statusEl = document.getElementById('locationStatus');
+    if (statusEl) statusEl.textContent = `GPS active · 9:0${2 + wpIdx} AM`;
+
+    // "Arriving soon" toast
+    if (wpIdx === 2) {
+      setDemoProgress(70);
+      showToast('Approaching pickup', 'Priya, your ride arrives in ~2 min. Come to Narsingi Rd.', 'alert', 5000);
+    }
+    // "I'm here" toast
+    if (wpIdx === 3) {
+      setDemoProgress(85);
+      showToast('You\'re here — Priya notified', 'She\'s on her way out. Look for her at Narsingi Rd.', 'match', 5500);
+    }
+    // Arrived
+    if (wpIdx >= DEMO_WAYPOINTS.length - 1) {
+      setDemoProgress(100);
+      demoAfter(900, () => {
+        showToast('Journey complete', 'Arrived at HITEC City · 9:09 AM. Location sharing stopped.', 'info', 7000);
+        const jc = document.getElementById('journeyCard');
+        if (jc) jc.innerHTML = `
+          <span class="badge badge-strong">Journey complete ✓</span>
+          <div style="margin-top:8px;font-size:13px;color:var(--ink-soft)">Arrived at HITEC City · 9:09 AM</div>
+          <button class="btn btn-primary" style="margin-top:12px;width:100%" onclick="stopDemoMode()">Reset demo</button>`;
+      });
+    }
+  }, 1400);
+}
+
+document.getElementById('demo-toggle').addEventListener('click', () => {
+  if (demoActive) stopDemoMode(); else startDemoMode();
+});
+
+// Check URL for demo param
+if (new URLSearchParams(location.search).get('demo') === 'true') {
+  setTimeout(startDemoMode, 600);
+}
+
+// ── Init ──────────────────────────────────────────────────────────────────────
 ensurePushRegistered();
