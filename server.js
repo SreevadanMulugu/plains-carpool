@@ -12,17 +12,74 @@ import { scoreRouteMatch } from './lib/match.js';
 import { getRoute } from './lib/route.js';
 import * as db from './lib/db.js';
 import { startDailyMatchJob, runDailyMatchJob } from './lib/cron.js';
+import { VAPID_PUBLIC_KEY, sendPush } from './lib/push.js';
+import { startEtaWatcher, checkEtasAndNotify } from './lib/eta.js';
 
 const app = express();
 app.use(express.json());
 app.use(express.static('public'));
 
-// Serves the Maps key to the frontend for client-side rendering rather than baking it
-// into the static HTML — this Demo Key is explicitly scoped for client-side JS Maps
-// rendering (per Google's own docs), so exposing it to the browser is its intended use,
-// unlike a billing-backed key.
+// Serves the Maps key + VAPID public key to the frontend.
+// The VAPID public key is intentionally public (it's the P-256 EC public half of a key pair;
+// only the private key needs protecting). It's required for subscribing to push.
 app.get('/api/config', (req, res) => {
-  res.json({ googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || null });
+  res.json({
+    googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || null,
+    vapidPublicKey: VAPID_PUBLIC_KEY || null,
+  });
+});
+
+// POST { identityId, subscription: { endpoint, keys: { p256dh, auth } } }
+// Called once by the frontend after the user grants push permission.
+app.post('/api/push/subscribe', async (req, res, next) => { try {
+  const { identityId, subscription } = req.body;
+  if (!identityId || !subscription?.endpoint) {
+    return res.status(400).json({ ok: false, error: 'identityId and subscription.endpoint are required' });
+  }
+  await db.upsertPushSubscription(
+    identityId, subscription.endpoint,
+    subscription.keys?.p256dh, subscription.keys?.auth
+  );
+  res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+// POST { profileId } — giver taps "I'm Leaving". Marks their location as tracking-active.
+// The frontend then starts posting location updates.
+app.post('/api/location/start', async (req, res, next) => { try {
+  const { profileId, lat, lon } = req.body;
+  if (!profileId) return res.status(400).json({ ok: false, error: 'profileId is required' });
+  const profile = await db.getProfile(profileId);
+  if (!profile || profile.role !== 'giver') {
+    return res.status(400).json({ ok: false, error: 'profileId must belong to an active giver profile' });
+  }
+  if (lat != null && lon != null) await db.upsertLiveLocation(profileId, lat, lon);
+  res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+// POST { profileId, lat, lon } — giver app posts every 30s.
+// Each update triggers an immediate ETA check so the notification fires as soon as the
+// threshold is crossed rather than waiting for the next polling interval.
+app.post('/api/location/update', async (req, res, next) => { try {
+  const { profileId, lat, lon } = req.body;
+  if (!profileId || lat == null || lon == null) {
+    return res.status(400).json({ ok: false, error: 'profileId, lat, and lon are required' });
+  }
+  await db.upsertLiveLocation(profileId, lat, lon);
+  // Fire ETA check immediately on each location update — don't wait for the interval timer.
+  checkEtasAndNotify().catch(e => console.error('[location/update eta check]', e));
+  res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+// POST { profileId } — giver taps "Stop Sharing" or trip is estimated complete.
+app.post('/api/location/stop', async (req, res, next) => { try {
+  const { profileId } = req.body;
+  if (!profileId) return res.status(400).json({ ok: false, error: 'profileId is required' });
+  await db.stopLiveLocation(profileId);
+  res.json({ ok: true });
+  } catch (e) { next(e); }
 });
 
 // GET /api/inbox?phone=... → unseen match updates for this identity, so a recurring
@@ -47,7 +104,7 @@ app.get('/api/inbox', async (req, res, next) => { try {
     );
   }
 
-  res.json({ ok: true, notifications: identity ? await db.getUnseenNotifications(identity.id) : [] });
+  res.json({ ok: true, identityId: identity?.id ?? null, notifications: identity ? await db.getUnseenNotifications(identity.id) : [] });
   } catch (e) { next(e); }
 });
 
@@ -344,7 +401,8 @@ await db.init();
 if (!process.env.VERCEL) {
   const port = process.env.PORT || 4100;
   app.listen(port, () => console.log(`plains-carpool prototype on http://localhost:${port}`));
-  startDailyMatchJob(); // no-ops itself on Vercel anyway (see lib/cron.js) — this guard just skips it cleanly for local-only logging
+  startDailyMatchJob();
+  startEtaWatcher(); // ETA watcher is in-process on local dev; on Vercel each /api/location/update fires it inline
 }
 
 export default app;

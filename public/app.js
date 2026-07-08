@@ -35,6 +35,13 @@ async function checkInbox() {
   if (!contact) return;
   const res = await fetch(`/api/inbox?phone=${encodeURIComponent(contact.phone)}`);
   const data = await res.json();
+
+  // Store identity ID so push registration can use it without an extra round-trip
+  if (data.identityId) {
+    localStorage.setItem('pc_identity_id', data.identityId);
+    registerPush(data.identityId); // no-op if already registered
+  }
+
   const inboxEl = document.getElementById('inbox');
   if (!data.ok || !data.notifications.length) { inboxEl.innerHTML = ''; return; }
 
@@ -259,9 +266,38 @@ async function submit(text, overrides) {
     }
   }
 
+  // For givers with at least a possible match: show the "I'm Leaving" journey button
+  // so they can start sharing live location with one tap.
+  if (role === 'giver' && data.parsed?.id && data.matches.some(m => m.verdict !== 'weak match')) {
+    html += `
+      <div class="result-card" id="journeyCard">
+        <div style="font-size:13px;color:var(--ink-soft);margin-bottom:8px">When you leave, tap to share live location with your rider:</div>
+        <button id="leaveBtn" style="background:var(--accent);width:100%">I'm Leaving Now</button>
+        <div id="locationStatus" style="font-size:12px;color:var(--ink-soft);margin-top:6px"></div>
+      </div>`;
+  }
+
   out.innerHTML = html;
   revealCards(out);
   document.getElementById('box').value = '';
+
+  // Wire up journey button after innerHTML is set
+  const leaveBtn = document.getElementById('leaveBtn');
+  if (leaveBtn) {
+    leaveBtn.addEventListener('click', () => {
+      leaveBtn.disabled = true;
+      leaveBtn.textContent = 'Sharing location…';
+      startLocationSharing(data.parsed.id, document.getElementById('locationStatus'));
+      const stopBtn = document.createElement('button');
+      stopBtn.textContent = 'Stop Sharing';
+      stopBtn.style.cssText = 'background:#991B1B;width:100%;margin-top:8px';
+      stopBtn.addEventListener('click', () => {
+        stopLocationSharing(data.parsed.id);
+        document.getElementById('journeyCard').innerHTML = '<span class="pill strong">Location sharing stopped</span>';
+      });
+      document.getElementById('journeyCard').appendChild(stopBtn);
+    });
+  }
 
   if (role === 'giver') {
     out.querySelectorAll('.confirm-btn').forEach(btn => {
@@ -299,3 +335,124 @@ async function submit(text, overrides) {
 }
 
 document.getElementById('post').addEventListener('click', () => submit(document.getElementById('box').value));
+
+// ── Push notifications ──────────────────────────────────────────────────────
+
+let _configCache = null;
+async function getConfig() {
+  if (!_configCache) _configCache = fetch('/api/config').then(r => r.json());
+  return _configCache;
+}
+
+function urlBase64ToUint8Array(base64String) {
+  const pad = '='.repeat((4 - base64String.length % 4) % 4);
+  const base64 = (base64String + pad).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  return Uint8Array.from([...raw].map(c => c.charCodeAt(0)));
+}
+
+async function registerPush(identityId) {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+  const cfg = await getConfig().catch(() => null);
+  if (!cfg?.vapidPublicKey) return;
+
+  try {
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') return;
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(cfg.vapidPublicKey),
+      });
+    }
+
+    await fetch('/api/push/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identityId, subscription: sub.toJSON() }),
+    });
+  } catch (e) {
+    console.warn('[push] registration failed', e);
+  }
+}
+
+// Called after login and on page load when already logged in
+async function ensurePushRegistered() {
+  const contact = getContact();
+  if (!contact) return;
+  // We need the identityId — fetch inbox which returns it indirectly by creating/fetching the identity
+  // A simpler approach: store identityId in localStorage after first submit/inbox hit
+  const cachedId = localStorage.getItem('pc_identity_id');
+  if (cachedId) await registerPush(cachedId);
+}
+
+// Patch saveContact to register push
+const _origSaveContact = document.getElementById('saveContact').onclick;
+document.getElementById('saveContact').addEventListener('click', () => {
+  // Give the contact save a moment to run, then try to register push
+  setTimeout(() => ensurePushRegistered(), 500);
+});
+
+// ── Location sharing (giver) ────────────────────────────────────────────────
+
+let locationTimer = null;
+
+function stopLocationSharing(profileId) {
+  if (locationTimer) { clearInterval(locationTimer); locationTimer = null; }
+  fetch('/api/location/stop', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profileId }),
+  }).catch(() => {});
+}
+
+function startLocationSharing(profileId, statusEl) {
+  if (!navigator.geolocation) {
+    if (statusEl) statusEl.textContent = 'Location not supported on this device';
+    return;
+  }
+  if (locationTimer) return; // already sharing
+
+  function sendUpdate(pos) {
+    const { latitude: lat, longitude: lon } = pos.coords;
+    fetch('/api/location/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profileId, lat, lon }),
+    }).catch(() => {});
+    if (statusEl) statusEl.textContent = `Sharing location · ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
+  }
+
+  // Immediate first update
+  navigator.geolocation.getCurrentPosition(
+    pos => {
+      sendUpdate(pos);
+      fetch('/api/location/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profileId, lat: pos.coords.latitude, lon: pos.coords.longitude }),
+      }).catch(() => {});
+    },
+    err => { if (statusEl) statusEl.textContent = 'Allow location to share with your rider'; },
+    { enableHighAccuracy: true, timeout: 10000 }
+  );
+
+  // Then every 30s
+  locationTimer = setInterval(() => {
+    navigator.geolocation.getCurrentPosition(sendUpdate, () => {}, { enableHighAccuracy: true, timeout: 10000 });
+  }, 30_000);
+}
+
+// Service-worker message: notification tapped → if it's a match, open the app and highlight
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', e => {
+    if (e.data?.type === 'NOTIF_ACTION') checkInbox();
+  });
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
+ensurePushRegistered();
