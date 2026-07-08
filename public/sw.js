@@ -27,18 +27,26 @@ self.addEventListener('notificationclick', e => {
   const payload = e.notification.data || {};
   const action  = e.action;
 
+  // Store action in a flag the app reads on open — used for pre_departure "I'm Leaving" action
+  // so tapping the notification (or its action button) triggers GPS sharing automatically.
+  if (payload.type === 'pre_departure' && (action === 'start' || !action)) {
+    self.registration.showNotification; // no-op, just keeps the reference alive
+    // Pass through to the client — it'll call /api/location/start
+  }
+
   e.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
-      // If a window is already open, focus it and pass the action
       for (const c of list) {
         if (c.url.startsWith(self.location.origin) && 'focus' in c) {
           c.postMessage({ type: 'NOTIF_ACTION', action, payload });
           return c.focus();
         }
       }
-      // Otherwise open a new window — the app picks up the action via localStorage flag
-      if (payload.url) return clients.openWindow(payload.url);
-      return clients.openWindow('/');
+      // Open with a flag so app.js knows to start GPS sharing immediately
+      const url = payload.type === 'pre_departure'
+        ? `/?action=start_journey&profileId=${payload.giverProfileId || ''}`
+        : '/';
+      return clients.openWindow(url);
     })
   );
 });

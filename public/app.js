@@ -52,9 +52,10 @@ async function checkInbox() {
     out.innerHTML = data.notifications.map(m => `
       <div class="result-card">
         <span class="pill strong">${m.verdict}</span>
-        <div class="row" style="margin-top:8px"><span class="label">route</span><span class="value">${m.candidate.origin ?? '?'} → ${m.candidate.destination ?? '?'}</span></div>
+        ${m.candidate.firstName ? `<div class="row" style="margin-top:8px"><span class="label">commute partner</span><span class="value">${m.candidate.firstName}</span></div>` : ''}
+        <div class="row"><span class="label">route</span><span class="value">${m.candidate.origin ?? '?'} → ${m.candidate.destination ?? '?'}</span></div>
         ${m.vehicle ? `<div class="row"><span class="label">look for</span><span class="value">${m.vehicle}</span></div>` : ''}
-        ${m.pickupPin ? `<div class="row"><span class="label">your pickup code</span><span class="value">${m.pickupPin}</span></div>` : ''}
+        ${m.pickupEtaTime ? `<div class="row"><span class="label">expected pickup</span><span class="value">${m.pickupEtaTime}</span></div>` : ''}
       </div>`).join('');
     revealCards(out);
     fetch('/api/inbox/ack', {
@@ -236,18 +237,17 @@ async function submit(text, overrides) {
   } else {
     for (const m of data.matches) {
       const pillClass = m.verdict === 'strong match' ? 'strong' : m.verdict === 'possible match' ? 'possible' : 'weak';
-      // Uber-style, no phone numbers: taker sees the giver's vehicle (to spot the car)
-      // and their own pickup PIN (to read aloud at boarding); giver gets a spot to
-      // enter that PIN to confirm the right person boarded. Never shown: name/phone.
+      // Colleague carpool: taker sees giver's vehicle + expected pickup time.
+      // Giver sees the taker's first name and a one-tap "Picked up" button — no PIN code
+      // to exchange (that's Uber for strangers; these are known colleagues).
       const identityBlock = m.verdict === 'weak match' ? '' : role === 'taker'
         ? `
           ${m.candidate.vehicle ? `<div class="row"><span class="label">look for</span><span class="value">${m.candidate.vehicle}</span></div>` : ''}
-          ${m.pickupPin ? `<div class="row"><span class="label">your pickup code</span><span class="value">${m.pickupPin}</span></div>` : ''}
+          ${m.etaAtPickup ? `<div class="row"><span class="label">expected pickup</span><span class="value">${m.etaAtPickup}</span></div>` : ''}
         `
         : `
-          <div class="row confirm-row">
-            <input class="pin-input" data-taker-id="${m.candidate.id}" placeholder="rider's code" maxlength="4" inputmode="numeric" />
-            <button class="confirm-btn" data-taker-id="${m.candidate.id}">Confirm pickup</button>
+          <div class="row" style="margin-top:8px">
+            <button class="confirm-btn" data-taker-id="${m.candidate.id}">Picked up ✓</button>
           </div>
         `;
       html += `
@@ -303,17 +303,16 @@ async function submit(text, overrides) {
     out.querySelectorAll('.confirm-btn').forEach(btn => {
       btn.addEventListener('click', async () => {
         const takerId = btn.dataset.takerId;
-        const pin = out.querySelector(`.pin-input[data-taker-id="${takerId}"]`).value.trim();
-        if (!pin) return;
+        // No PIN needed for colleague carpool — just a tap to confirm boarding
         const r = await fetch('/api/confirm-pickup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ giverProfileId: p.id, takerProfileId: takerId, pin }),
+          body: JSON.stringify({ giverProfileId: p.id, takerProfileId: takerId }),
         });
         const result = await r.json();
         btn.parentElement.innerHTML = result.ok
-          ? '<span class="pill strong">pickup confirmed</span>'
-          : '<span class="pill error">wrong code, try again</span>';
+          ? '<span class="pill strong">on board ✓</span>'
+          : '<span class="pill error">try again</span>';
       });
     });
   }
@@ -447,12 +446,54 @@ function startLocationSharing(profileId, statusEl) {
   }, 30_000);
 }
 
-// Service-worker message: notification tapped → if it's a match, open the app and highlight
+// Service-worker message: notification tapped → refresh inbox or start journey
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', e => {
-    if (e.data?.type === 'NOTIF_ACTION') checkInbox();
+    const { type, action, payload } = e.data || {};
+    if (type === 'NOTIF_ACTION') {
+      if (payload?.type === 'pre_departure' && (action === 'start' || !action)) {
+        handleDepartureStart(payload.giverProfileId);
+      } else {
+        checkInbox();
+      }
+    }
   });
   navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
+// Handle ?action=start_journey in URL (giver opened app via notification tap while app was closed)
+(function handleUrlAction() {
+  const params = new URLSearchParams(location.search);
+  if (params.get('action') === 'start_journey') {
+    const profileId = params.get('profileId');
+    if (profileId && getContact()) {
+      // Small delay so the app UI is fully rendered before starting
+      setTimeout(() => handleDepartureStart(profileId), 800);
+    }
+    history.replaceState(null, '', '/'); // clean up the URL
+  }
+})();
+
+// Called when giver confirms departure — shows a status card and starts GPS sharing
+function handleDepartureStart(profileId) {
+  if (!profileId || !getContact()) return;
+  const out = document.getElementById('out');
+
+  // Show a journey card if not already showing one
+  if (!document.getElementById('journeyCard')) {
+    out.insertAdjacentHTML('afterbegin', `
+      <div class="result-card" id="journeyCard">
+        <span class="pill strong">Journey started</span>
+        <div id="locationStatus" style="font-size:12px;color:var(--ink-soft);margin-top:6px">Starting GPS…</div>
+        <button id="stopJourneyBtn" style="background:#991B1B;width:100%;margin-top:8px">Stop Sharing</button>
+      </div>`);
+    document.getElementById('stopJourneyBtn')?.addEventListener('click', () => {
+      stopLocationSharing(profileId);
+      document.getElementById('journeyCard').innerHTML = '<span class="pill strong">Location sharing stopped</span>';
+    });
+  }
+
+  startLocationSharing(profileId, document.getElementById('locationStatus'));
 }
 
 ensurePushRegistered();

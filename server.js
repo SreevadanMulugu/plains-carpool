@@ -11,7 +11,7 @@ import { geocodeCandidates, haversineKm, resolveAreaIfBare } from './lib/geocode
 import { scoreRouteMatch } from './lib/match.js';
 import { getRoute } from './lib/route.js';
 import * as db from './lib/db.js';
-import { startDailyMatchJob, runDailyMatchJob } from './lib/cron.js';
+import { startDailyMatchJob, runDailyMatchJob, runPreDepartureCheck } from './lib/cron.js';
 import { VAPID_PUBLIC_KEY, sendPush } from './lib/push.js';
 import { startEtaWatcher, checkEtasAndNotify } from './lib/eta.js';
 
@@ -44,8 +44,10 @@ app.post('/api/push/subscribe', async (req, res, next) => { try {
   } catch (e) { next(e); }
 });
 
-// POST { profileId } — giver taps "I'm Leaving". Marks their location as tracking-active.
-// The frontend then starts posting location updates.
+// POST { profileId } — giver confirms departure (taps notification or "I'm Leaving" button).
+// Immediately notifies all matched takers: "Your ride is starting, ETA: HH:MM" — using the
+// pre-computed etaAtPickup from match scoring, NOT a live Routes API call. The live ETA
+// (Routes API) only kicks in when the giver is actually close to the pickup (eta.js watcher).
 app.post('/api/location/start', async (req, res, next) => { try {
   const { profileId, lat, lon } = req.body;
   if (!profileId) return res.status(400).json({ ok: false, error: 'profileId is required' });
@@ -54,6 +56,29 @@ app.post('/api/location/start', async (req, res, next) => { try {
     return res.status(400).json({ ok: false, error: 'profileId must belong to an active giver profile' });
   }
   if (lat != null && lon != null) await db.upsertLiveLocation(profileId, lat, lon);
+
+  // Push to all matched takers: ride has started — schedule-based ETA, no Routes API here
+  const takerMatches = await db.getMatchedTakersForGiver(profileId).catch(() => []);
+  const giverIdentity = await db.getIdentityForProfile(profileId).catch(() => null);
+  const giverFirst = giverIdentity?.name?.split(' ')[0] ?? 'Your driver';
+  for (const t of takerMatches) {
+    const subs = await db.getPushSubscriptionsForIdentity(t.taker_identity_id).catch(() => []);
+    const etaStr = t.pickup_eta_time ? ` Estimated pickup at ${t.pickup_eta_time}.` : '';
+    for (const sub of subs) {
+      const r = await sendPush(
+        { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+        {
+          title: `${giverFirst} has left`,
+          body: `Your ride is on the way.${etaStr} Head to your pickup point.`,
+          tag: `departure-${profileId}`,
+          requireInteraction: true,
+          payload: { type: 'departure', giverProfileId: profileId },
+        }
+      );
+      if (!r.ok && r.status === 410) await db.deletePushSubscription(sub.endpoint);
+    }
+  }
+
   res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -204,7 +229,7 @@ async function matchAndNotify(stored) {
       return { ...m, candidate: candidateView };
     }
     const bucket = m.timeGapMin != null ? Math.round(m.timeGapMin / 5) * 5 : 'null';
-    const { pickupPin } = await db.upsertNotificationIfChanged(stored.id, m.candidate.id, m.verdict, `${m.verdict}|${bucket}`);
+    const { pickupPin } = await db.upsertNotificationIfChanged(stored.id, m.candidate.id, m.verdict, `${m.verdict}|${bucket}`, m.etaAtPickup);
     if (stored.role === 'taker') {
       // The candidate is a giver — show their vehicle (to spot the car) and this
       // taker's own pickup PIN (theirs to read aloud, never the giver's to see).
@@ -352,15 +377,15 @@ app.post('/api/submit', async (req, res, next) => { try {
   } catch (e) { next(e); }
 });
 
-// POST { giverProfileId, takerProfileId, pin } → the giver, at pickup, enters the code
-// the taker reads aloud — confirms the right person boarded without either party ever
-// having exchanged a phone number.
+// POST { giverProfileId, takerProfileId } → one-tap boarding confirmation for colleague carpool.
+// No PIN required — known colleagues in a trusted pool don't need to verify each other
+// like strangers on Uber. If a PIN IS provided (future use / edge case), still validate it.
 app.post('/api/confirm-pickup', async (req, res, next) => { try {
   const { giverProfileId, takerProfileId, pin } = req.body;
-  if (!giverProfileId || !takerProfileId || !pin) {
-    return res.status(400).json({ ok: false, error: 'giverProfileId, takerProfileId, and pin are required' });
+  if (!giverProfileId || !takerProfileId) {
+    return res.status(400).json({ ok: false, error: 'giverProfileId and takerProfileId are required' });
   }
-  const result = await db.confirmPickup(giverProfileId, takerProfileId, pin);
+  const result = await db.confirmPickup(giverProfileId, takerProfileId, pin ?? null);
   res.json(result);
   } catch (e) { next(e); }
 });
@@ -383,6 +408,22 @@ async function handleDailyMatchTrigger(req, res, next) { try {
 app.get('/api/admin/run-daily-match', handleDailyMatchTrigger);
 app.post('/api/admin/run-daily-match', handleDailyMatchTrigger);
 
+// Pre-departure check — Vercel Cron hits this every minute.
+// Only does meaningful work for givers whose scheduled time is ~5 min away; all other
+// calls are a cheap SELECT that returns immediately with no push sent.
+async function handlePreDepartureCheck(req, res, next) { try {
+  const cronAuthOk = process.env.CRON_SECRET && req.headers['authorization'] === `Bearer ${process.env.CRON_SECRET}`;
+  const adminAuthOk = process.env.ADMIN_TOKEN && req.headers['x-admin-token'] === process.env.ADMIN_TOKEN;
+  if ((process.env.CRON_SECRET || process.env.ADMIN_TOKEN) && !cronAuthOk && !adminAuthOk) {
+    return res.status(403).json({ ok: false, error: 'forbidden' });
+  }
+  await runPreDepartureCheck();
+  res.json({ ok: true });
+  } catch (e) { next(e); }
+}
+app.get('/api/admin/pre-departure-check', handlePreDepartureCheck);
+app.post('/api/admin/pre-departure-check', handlePreDepartureCheck);
+
 // Express 4 does not catch rejected async handlers — one unhandled rejection kills the
 // whole process (happened live: an IPv6 EHOSTUNREACH from Nominatim took the server down).
 app.use((err, req, res, next) => {
@@ -402,7 +443,9 @@ if (!process.env.VERCEL) {
   const port = process.env.PORT || 4100;
   app.listen(port, () => console.log(`plains-carpool prototype on http://localhost:${port}`));
   startDailyMatchJob();
-  startEtaWatcher(); // ETA watcher is in-process on local dev; on Vercel each /api/location/update fires it inline
+  startEtaWatcher();
+  // Pre-departure check every minute (local dev; on Vercel this is driven by Vercel Cron)
+  setInterval(() => runPreDepartureCheck().catch(e => console.error('[pre-departure]', e)), 60_000);
 }
 
 export default app;
