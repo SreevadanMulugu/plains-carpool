@@ -152,7 +152,7 @@ app.get('/api/inbox', async (req, res, next) => { try {
     );
   }
 
-  res.json({ ok: true, identityId: identity?.id ?? null, notifications: identity ? await db.getUnseenNotifications(identity.id) : [] });
+  res.json({ ok: true, identityId: identity?.id ?? null, notifications: identity ? await db.getActiveNotifications(identity.id) : [] });
   } catch (e) { next(e); }
 });
 
@@ -161,6 +161,29 @@ app.post('/api/inbox/ack', async (req, res, next) => { try {
   const { ids } = req.body;
   if (!Array.isArray(ids)) return res.status(400).json({ ok: false, error: 'ids must be an array' });
   await db.ackNotifications(ids);
+  res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+// POST { takerProfileId, giverProfileId } — taker picks this giver from their options.
+// Marks the match as explicitly chosen; giver's departure push will prioritise confirmed takers.
+app.post('/api/match/taker-confirm', async (req, res, next) => { try {
+  const { takerProfileId, giverProfileId } = req.body;
+  if (!takerProfileId || !giverProfileId) return res.status(400).json({ ok: false, error: 'takerProfileId and giverProfileId required' });
+  await db.takerConfirmMatch(takerProfileId, giverProfileId);
+  res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+// POST { takerProfileId, giverProfileId } — taker doesn't want this match.
+// Removes it; re-runs matching so the next best giver surfaces in the next inbox load.
+app.post('/api/match/taker-skip', async (req, res, next) => { try {
+  const { takerProfileId, giverProfileId } = req.body;
+  if (!takerProfileId || !giverProfileId) return res.status(400).json({ ok: false, error: 'takerProfileId and giverProfileId required' });
+  await db.takerSkipMatch(takerProfileId, giverProfileId);
+  // Re-run matching for this taker profile so the inbox immediately shows the next option
+  const profile = await db.getProfile(takerProfileId);
+  if (profile) await matchAndNotify(profile).catch(() => {});
   res.json({ ok: true });
   } catch (e) { next(e); }
 });

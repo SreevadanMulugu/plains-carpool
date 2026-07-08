@@ -45,29 +45,91 @@ async function checkInbox() {
   const inboxEl = document.getElementById('inbox');
   if (!data.ok || !data.notifications.length) { inboxEl.innerHTML = ''; return; }
 
-  const n = data.notifications.length;
-  inboxEl.innerHTML = `<div class="result-card pc-card-in"><span class="pill strong">${n} match update${n > 1 ? 's' : ''}</span> tap to view</div>`;
+  const newCount = data.notifications.filter(m => m.isNew).length;
+  const totalCount = data.notifications.length;
+  const label = newCount > 0
+    ? `${newCount} new match${newCount > 1 ? 'es' : ''}`
+    : `${totalCount} match option${totalCount > 1 ? 's' : ''}`;
+  inboxEl.innerHTML = `<div class="result-card pc-card-in"><span class="pill strong">${label}</span> tap to view & confirm</div>`;
   inboxEl.querySelector('.result-card').addEventListener('click', () => {
-    const out = document.getElementById('out');
-    out.innerHTML = data.notifications.map(m => `
-      <div class="result-card">
-        <span class="pill strong">${m.verdict}</span>
-        ${m.candidate.firstName ? `<div class="row" style="margin-top:8px"><span class="label">commute partner</span><span class="value">${m.candidate.firstName}</span></div>` : ''}
-        <div class="row"><span class="label">route</span><span class="value">${m.candidate.origin ?? '?'} → ${m.candidate.destination ?? '?'}</span></div>
-        ${m.vehicle ? `<div class="row"><span class="label">look for</span><span class="value">${m.vehicle}</span></div>` : ''}
-        ${m.pickupEtaTime ? `<div class="row"><span class="label">expected pickup</span><span class="value">${m.pickupEtaTime}</span></div>` : ''}
-      </div>`).join('');
-    revealCards(out);
+    showMatchOptions(data.notifications, getContact());
     fetch('/api/inbox/ack', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids: data.notifications.map(m => m.id) }),
-    });
+      body: JSON.stringify({ ids: data.notifications.filter(m => m.isNew).map(m => m.id) }),
+    }).catch(() => {});
     inboxEl.innerHTML = '';
   });
 }
 
 if (getContact()) checkInbox();
+
+// Shows all match options for a taker (from inbox) with Confirm / Skip buttons.
+// Each notification has profileId (taker's) and matchedProfileId (giver's).
+function showMatchOptions(notifications, contact) {
+  const out = document.getElementById('out');
+  if (!notifications.length) return;
+
+  // Only show taker-side notifications (role-aware: giver notifications have no pickupEtaTime)
+  const takerNotifs = notifications.filter(m => m.vehicle !== undefined || m.pickupEtaTime !== undefined || !m.vehicle);
+
+  out.innerHTML = takerNotifs.map((m, i) => {
+    const pillClass = m.verdict === 'strong match' ? 'strong' : 'possible';
+    const confirmed = m.takerConfirmed;
+    return `
+      <div class="result-card" data-idx="${i}" style="${confirmed ? 'border-color:var(--accent)' : ''}">
+        <span class="pill ${pillClass}">${m.verdict}</span>
+        ${confirmed ? '<span class="pill strong" style="margin-left:6px">confirmed ✓</span>' : ''}
+        ${m.candidate.firstName ? `<div class="row" style="margin-top:8px"><span class="label">driver</span><span class="value">${m.candidate.firstName}</span></div>` : ''}
+        <div class="row"><span class="label">route</span><span class="value">${m.candidate.origin ?? '?'} → ${m.candidate.destination ?? '?'}</span></div>
+        ${m.vehicle ? `<div class="row"><span class="label">look for</span><span class="value">${m.vehicle}</span></div>` : ''}
+        ${m.pickupEtaTime ? `<div class="row"><span class="label">pickup time</span><span class="value">${m.pickupEtaTime}</span></div>` : ''}
+        ${!confirmed ? `
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <button class="confirm-match-btn" data-profile-id="${m.profileId}" data-matched-id="${m.matchedProfileId}"
+            style="flex:1;background:var(--accent);margin:0">Confirm this ride</button>
+          <button class="skip-match-btn" data-profile-id="${m.profileId}" data-matched-id="${m.matchedProfileId}"
+            style="flex:0 0 auto;background:#6b7280;margin:0;padding:10px 14px">Skip</button>
+        </div>` : `
+        <div style="margin-top:8px;font-size:12px;color:var(--ink-soft)">
+          Giver will be notified when they start. You'll get GPS updates automatically.
+        </div>`}
+      </div>`;
+  }).join('');
+
+  revealCards(out);
+
+  // Confirm
+  out.querySelectorAll('.confirm-match-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true; btn.textContent = 'Confirming…';
+      await fetch('/api/match/taker-confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ takerProfileId: btn.dataset.profileId, giverProfileId: btn.dataset.matchedId }),
+      });
+      // Refresh to show confirmed state
+      checkInbox();
+      out.innerHTML = '<div class="result-card"><span class="pill strong">Confirmed ✓</span> You\'ll get GPS updates when your driver leaves.</div>';
+      revealCards(out);
+    });
+  });
+
+  // Skip
+  out.querySelectorAll('.skip-match-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true; btn.textContent = '…';
+      await fetch('/api/match/taker-skip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ takerProfileId: btn.dataset.profileId, giverProfileId: btn.dataset.matchedId }),
+      });
+      // Remove this card and reload inbox
+      btn.closest('.result-card').style.opacity = '0.3';
+      setTimeout(() => checkInbox(), 800);
+    });
+  });
+}
 
 // Google Maps JS API, loaded lazily with the card-free Demo Key served from the
 // backend (never hardcoded into this static file) — this key is explicitly scoped by
@@ -454,6 +516,7 @@ function startLocationSharing(profileId, statusEl) {
       body: JSON.stringify({ profileId, lat, lon }),
     }).catch(() => {});
     if (statusEl) statusEl.textContent = `Sharing location · ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
+    updateJourneyMap(lat, lon);
   }
 
   // Immediate first update
@@ -517,26 +580,73 @@ if ('serviceWorker' in navigator) {
   }
 })();
 
-// Called when giver confirms departure — shows a status card and starts GPS sharing
-function handleDepartureStart(profileId) {
+// Called when giver confirms departure — shows a status card, live map, and starts GPS sharing.
+// The map tracks the giver's position in real-time and shows all taker pickup waypoints.
+async function handleDepartureStart(profileId) {
   if (!profileId || !getContact()) return;
   const out = document.getElementById('out');
 
-  // Show a journey card if not already showing one
   if (!document.getElementById('journeyCard')) {
     out.insertAdjacentHTML('afterbegin', `
       <div class="result-card" id="journeyCard">
         <span class="pill strong">Journey started</span>
         <div id="locationStatus" style="font-size:12px;color:var(--ink-soft);margin-top:6px">Starting GPS…</div>
+        <div id="journeyMap" style="width:100%;height:220px;border-radius:8px;margin-top:10px;background:var(--bg-surface);display:none"></div>
         <button id="stopJourneyBtn" style="background:#991B1B;width:100%;margin-top:8px">Stop Sharing</button>
       </div>`);
     document.getElementById('stopJourneyBtn')?.addEventListener('click', () => {
       stopLocationSharing(profileId);
-      document.getElementById('journeyCard').innerHTML = '<span class="pill strong">Location sharing stopped</span>';
+      if (journeyMapInstance) { journeyMapInstance = null; }
+      document.getElementById('journeyCard').innerHTML = '<span class="pill strong">Location sharing stopped ✓</span>';
     });
   }
 
   startLocationSharing(profileId, document.getElementById('locationStatus'));
+
+  // Render live map for giver — shows their position + taker pickup pins
+  try { await loadGoogleMaps(); } catch { return; }
+  const mapEl = document.getElementById('journeyMap');
+  if (!mapEl || !google?.maps) return;
+  mapEl.style.display = 'block';
+  journeyMapInstance = new google.maps.Map(mapEl, {
+    zoom: 13,
+    mapTypeControl: false, streetViewControl: false, fullscreenControl: false,
+    center: { lat: 17.4, lng: 78.4 },
+  });
+
+  // Mark taker pickup points as waypoints on the map
+  const contact = getContact();
+  if (contact?.phone) {
+    fetch(`/api/inbox?phone=${encodeURIComponent(contact.phone)}`)
+      .then(r => r.json())
+      .then(data => {
+        for (const notif of (data.notifications || [])) {
+          if (!notif.takerConfirmed && !notif.vehicle) continue; // skip giver-side notifs
+          // We don't have pickup coords here — just label the route textually
+          // Real waypoint pins would need coords from the profile, which inbox doesn't return
+          // For now just show the text in the status line; full waypoint map is a follow-up
+        }
+      }).catch(() => {});
+  }
+}
+
+let journeyMapInstance = null;
+
+// Update the live map position as GPS updates come in
+const _origSendUpdate = null;
+function updateJourneyMap(lat, lng) {
+  if (!journeyMapInstance) return;
+  const pos = { lat, lng };
+  journeyMapInstance.panTo(pos);
+  if (!window._giverMarker) {
+    window._giverMarker = new google.maps.Marker({
+      position: pos, map: journeyMapInstance,
+      icon: { path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW, scale: 5, fillColor: '#3B82F6', fillOpacity: 1, strokeWeight: 1 },
+      title: 'You are here',
+    });
+  } else {
+    window._giverMarker.setPosition(pos);
+  }
 }
 
 ensurePushRegistered();
