@@ -13,7 +13,7 @@ import { getRoute } from './lib/route.js';
 import * as db from './lib/db.js';
 import { startDailyMatchJob, runDailyMatchJob, runPreDepartureCheck } from './lib/cron.js';
 import { VAPID_PUBLIC_KEY, sendPush } from './lib/push.js';
-import { startEtaWatcher, checkEtasAndNotify } from './lib/eta.js';
+import { startEtaWatcher, checkEtasAndNotify, getRouteEtaMinutes, etaTimeStr } from './lib/eta.js';
 
 const app = express();
 app.use(express.json());
@@ -70,13 +70,23 @@ app.post('/api/location/start', async (req, res, next) => { try {
   }
   if (lat != null && lon != null) await db.upsertLiveLocation(profileId, lat, lon);
 
-  // Push to all matched takers: ride has started — schedule-based ETA, no Routes API here
+  // Push to all matched takers with a live Routes API ETA from giver's actual position —
+  // this is the one Routes API call that's worth making unconditionally: the giver has
+  // just confirmed departure, so current traffic-aware ETA is precisely what the taker needs.
   const takerMatches = await db.getMatchedTakersForGiver(profileId).catch(() => []);
   const giverIdentity = await db.getIdentityForProfile(profileId).catch(() => null);
   const giverFirst = giverIdentity?.name?.split(' ')[0] ?? 'Your driver';
   for (const t of takerMatches) {
     const subs = await db.getPushSubscriptionsForIdentity(t.taker_identity_id).catch(() => []);
-    const etaStr = t.pickup_eta_time ? ` Estimated pickup at ${t.pickup_eta_time}.` : '';
+    if (!subs.length) continue;
+
+    // Live ETA from giver's current position to this taker's pickup — one call per taker
+    let etaStr = '';
+    if (lat != null && lon != null && t.origin_lat != null) {
+      const etaMin = await getRouteEtaMinutes(lat, lon, t.origin_lat, t.origin_lon).catch(() => null);
+      if (etaMin != null) etaStr = ` Arrives at ${etaTimeStr(etaMin)}.`;
+    }
+
     for (const sub of subs) {
       const r = await sendPush(
         { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },

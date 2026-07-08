@@ -317,6 +317,36 @@ async function submit(text, overrides) {
     });
   }
 
+  // Rolling countdown — shows "You leave in 2h 15m" after posting, updating every minute.
+  // Based on the AI-extracted departure time so the user can verify what the system parsed.
+  if (p.time) {
+    const [hh, mm] = (p.time.match(/(\d{1,2}):(\d{2})/) || [0,0,0]).slice(1).map(Number);
+    if (!isNaN(hh)) {
+      const updateCountdown = () => {
+        const el = document.getElementById('deptCountdown');
+        if (!el) return;
+        const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+        const nowMin = now.getHours() * 60 + now.getMinutes();
+        const deptMin = hh * 60 + mm;
+        let diff = deptMin - nowMin;
+        if (diff < 0) diff += 1440; // next day
+        if (diff > 720) { el.textContent = ''; return; } // more than 12h away — hide
+        const h = Math.floor(diff / 60), m = diff % 60;
+        el.textContent = diff === 0 ? 'Leaving now!' : `Leaving in ${h > 0 ? h + 'h ' : ''}${m}m`;
+      };
+      out.insertAdjacentHTML('beforeend',
+        `<div class="result-card" style="text-align:center">
+           <div style="font-size:11px;color:var(--ink-soft);margin-bottom:4px">Scheduled departure: ${p.time}</div>
+           <div id="deptCountdown" style="font-size:18px;font-weight:600;color:var(--accent)"></div>
+         </div>`);
+      updateCountdown();
+      const cdTimer = setInterval(() => {
+        if (!document.getElementById('deptCountdown')) clearInterval(cdTimer);
+        else updateCountdown();
+      }, 60_000);
+    }
+  }
+
   // Prefer previewing the top match's route (the giver's real path, whichever side
   // that is) — more informative than the submitter's own leg alone, since it's what
   // was actually scored. Falls back to the submitter's own origin→destination when
@@ -453,6 +483,19 @@ if ('serviceWorker' in navigator) {
     if (type === 'NOTIF_ACTION') {
       if (payload?.type === 'pre_departure' && (action === 'start' || !action)) {
         handleDepartureStart(payload.giverProfileId);
+      } else if (payload?.type === 'here') {
+        // Taker: giver is here — highlight the inbox
+        const out = document.getElementById('out');
+        if (out) {
+          out.insertAdjacentHTML('afterbegin',
+            `<div class="result-card pc-card-in" style="border-color:var(--accent)">
+               <span class="pill strong">Your ride is here!</span> Head to pickup now.
+             </div>`);
+        }
+      } else if (payload?.type === 'journey_done') {
+        // Giver: auto-stopped — clear the journey card
+        const jc = document.getElementById('journeyCard');
+        if (jc) jc.innerHTML = '<span class="pill strong">Arrived — location sharing stopped ✓</span>';
       } else {
         checkInbox();
       }
