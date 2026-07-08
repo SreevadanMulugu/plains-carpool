@@ -183,6 +183,31 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 @keyframes pc-spin { to { transform: rotate(360deg); } }
 
+/* Whole-app entrance — plays once on load, confirms this is a real rendered app, not a
+   static placeholder. */
+.pc-app-in { animation: pc-app-in 0.5s ease both; }
+@keyframes pc-app-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Cycling "thinking…" status text during a submit — each new line fades in on its own
+   rather than just snapping to new text, so the wait reads as active progress. */
+.thinking-text { animation: pc-fade-in 0.35s ease both; }
+.pc-fade-in { animation: pc-fade-in 0.35s ease both; }
+@keyframes pc-fade-in {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; }
+}
+
+/* Result cards animate in with a slight stagger (see revealCards() in app.js) instead
+   of just appearing — same treatment for match cards, errors, and the inbox banner. */
+.pc-card-in { animation: pc-card-in 0.35s cubic-bezier(0.16, 1, 0.3, 1) both; }
+@keyframes pc-card-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
 .confirm-row { display: flex; gap: 8px; margin-top: 10px; }
 .pin-input {
   flex: 1;

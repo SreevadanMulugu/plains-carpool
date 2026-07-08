@@ -39,7 +39,7 @@ async function checkInbox() {
   if (!data.ok || !data.notifications.length) { inboxEl.innerHTML = ''; return; }
 
   const n = data.notifications.length;
-  inboxEl.innerHTML = `<div class="result-card"><span class="pill strong">${n} match update${n > 1 ? 's' : ''}</span> tap to view</div>`;
+  inboxEl.innerHTML = `<div class="result-card pc-card-in"><span class="pill strong">${n} match update${n > 1 ? 's' : ''}</span> tap to view</div>`;
   inboxEl.querySelector('.result-card').addEventListener('click', () => {
     const out = document.getElementById('out');
     out.innerHTML = data.notifications.map(m => `
@@ -49,6 +49,7 @@ async function checkInbox() {
         ${m.vehicle ? `<div class="row"><span class="label">look for</span><span class="value">${m.vehicle}</span></div>` : ''}
         ${m.pickupPin ? `<div class="row"><span class="label">your pickup code</span><span class="value">${m.pickupPin}</span></div>` : ''}
       </div>`).join('');
+    revealCards(out);
     fetch('/api/inbox/ack', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -135,6 +136,41 @@ document.querySelectorAll('.toggle-opt').forEach(btn => {
   });
 });
 
+// Real steps a submission actually goes through server-side (parse → geocode → route →
+// match) — cycling through them gives an honest sense of progress instead of a single
+// static label sitting there for however long the AI call takes (can genuinely run
+// 15-90s on a slow model run; see project memory on gemma4 non-determinism).
+const THINKING_STEPS = [
+  'reading your message…',
+  'checking the map…',
+  'looking for a route…',
+  'scoring possible matches…',
+];
+
+// Staggered fade/slide-in for whatever result cards just got rendered — purely a visual
+// polish pass, doesn't touch any of the actual data/logic above it.
+function revealCards(container) {
+  container.querySelectorAll('.result-card').forEach((card, i) => {
+    card.classList.add('pc-card-in');
+    card.style.animationDelay = `${i * 60}ms`;
+  });
+}
+
+function startThinking(out) {
+  out.innerHTML = `<div class="result-card loading pc-fade-in"><span class="spinner"></span> <span class="thinking-text">${THINKING_STEPS[0]}</span></div>`;
+  let i = 0;
+  const textEl = out.querySelector('.thinking-text');
+  const timer = setInterval(() => {
+    i = (i + 1) % THINKING_STEPS.length;
+    if (!textEl.isConnected) return clearInterval(timer);
+    textEl.classList.remove('pc-fade-in');
+    void textEl.offsetWidth; // restart the CSS animation on the next tick
+    textEl.textContent = THINKING_STEPS[i];
+    textEl.classList.add('pc-fade-in');
+  }, 1800);
+  return timer;
+}
+
 async function submit(text, overrides) {
   const out = document.getElementById('out');
   const btn = document.getElementById('post');
@@ -142,13 +178,14 @@ async function submit(text, overrides) {
 
   lastText = text;
   btn.disabled = true;
-  out.innerHTML = `<div class="result-card loading"><span class="spinner"></span> reading it…</div>`;
+  const thinkingTimer = startThinking(out);
 
   const res = await fetch('/api/submit', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text, role, region: regionEl.value.trim(), overrides, contact: getContact() }),
   });
+  clearInterval(thinkingTimer);
   const data = await res.json();
   btn.disabled = false;
 
@@ -160,6 +197,7 @@ async function submit(text, overrides) {
           <span class="pill possible">which one?</span> ${data.error}
           <div class="option-list">${options}</div>
         </div>`;
+      revealCards(out);
       out.querySelectorAll('.pill-option').forEach(optBtn => {
         optBtn.addEventListener('click', () => {
           const chosen = data.options[Number(optBtn.dataset.idx)];
@@ -176,6 +214,7 @@ async function submit(text, overrides) {
     const pill = data.needsInfo ? 'possible' : 'error';
     const label = data.needsInfo ? 'need more info' : 'error';
     out.innerHTML = `<div class="result-card"><span class="pill ${pill}">${label}</span> ${data.error}${data.needsInfo ? ' — add it and post again.' : ''}</div>`;
+    revealCards(out);
     return;
   }
 
@@ -221,6 +260,7 @@ async function submit(text, overrides) {
   }
 
   out.innerHTML = html;
+  revealCards(out);
   document.getElementById('box').value = '';
 
   if (role === 'giver') {

@@ -112,9 +112,12 @@ app.post('/api/parse', async (req, res, next) => { try {
 
   // Always runs resolvePoint(), even when the parser already returned a confident
   // point of its own — per the mandatory-Maps rule, a prior confident result is not an
-  // exception to skip the check on.
-  const origin = await resolvePoint(parsed.origin, reg);
-  const dest = await resolvePoint(parsed.destination, reg);
+  // exception to skip the check on. origin/destination are independent lookups, so run
+  // them concurrently rather than paying their latency twice in a row.
+  const [origin, dest] = await Promise.all([
+    resolvePoint(parsed.origin, reg),
+    resolvePoint(parsed.destination, reg),
+  ]);
 
   res.json({ ...parsed, originPoint: origin.point, destPoint: dest.point, originAmbiguous: origin.ambiguousOptions, destAmbiguous: dest.ambiguousOptions });
   } catch (e) { next(e); }
@@ -171,12 +174,16 @@ app.post('/api/submit', async (req, res, next) => { try {
   // place name and re-triggers the identical ambiguity, since the model doesn't
   // reliably fold a hint into a more specific extracted string. A direct coordinate
   // override sidesteps needing the model to notice anything at all.
-  const origin = overrides?.origin
-    ? { point: { lat: overrides.origin.lat, lon: overrides.origin.lon, displayName: overrides.origin.label }, ambiguousOptions: null }
-    : await resolvePoint(parsed.origin, reg);
-  const dest = overrides?.destination
-    ? { point: { lat: overrides.destination.lat, lon: overrides.destination.lon, displayName: overrides.destination.label }, ambiguousOptions: null }
-    : await resolvePoint(parsed.destination, reg);
+  // origin/destination are independent lookups — run whichever ones actually need a
+  // real resolvePoint() call concurrently instead of sequentially.
+  const [origin, dest] = await Promise.all([
+    overrides?.origin
+      ? { point: { lat: overrides.origin.lat, lon: overrides.origin.lon, displayName: overrides.origin.label }, ambiguousOptions: null }
+      : resolvePoint(parsed.origin, reg),
+    overrides?.destination
+      ? { point: { lat: overrides.destination.lat, lon: overrides.destination.lon, displayName: overrides.destination.label }, ambiguousOptions: null }
+      : resolvePoint(parsed.destination, reg),
+  ]);
 
   // Geocoding-level ambiguity (real cross-source disagreement, e.g. "Yamjal") — same
   // handling as the parser's own needsClarification above, just caught one layer
