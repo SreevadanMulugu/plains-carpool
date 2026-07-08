@@ -893,5 +893,36 @@ if (new URLSearchParams(location.search).get('demo') === 'true') {
   setTimeout(startDemoMode, 600);
 }
 
+// ── Theme toggle ─────────────────────────────────────────────────────────────
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  const sun  = document.querySelector('.icon-sun');
+  const moon = document.querySelector('.icon-moon');
+  if (sun)  sun.style.display  = theme === 'dark'  ? 'none'  : '';
+  if (moon) moon.style.display = theme === 'light' ? 'none'  : '';
+}
+
+(function initTheme() {
+  const saved = localStorage.getItem('pc_theme');
+  if (saved) {
+    applyTheme(saved);
+  } else {
+    // Reflect the OS preference in the icon without overriding CSS
+    const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const sun  = document.querySelector('.icon-sun');
+    const moon = document.querySelector('.icon-moon');
+    if (sun)  sun.style.display  = dark ? 'none' : '';
+    if (moon) moon.style.display = dark ? ''     : 'none';
+  }
+})();
+
+document.getElementById('theme-toggle').addEventListener('click', () => {
+  const current = document.documentElement.getAttribute('data-theme')
+    || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  const next = current === 'dark' ? 'light' : 'dark';
+  applyTheme(next);
+  localStorage.setItem('pc_theme', next);
+});
+
 // ── Init ──────────────────────────────────────────────────────────────────────
 ensurePushRegistered();

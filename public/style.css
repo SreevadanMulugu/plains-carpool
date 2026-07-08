@@ -6,8 +6,8 @@
   --ink:         #0E0E0C;
   --ink-mid:     #4C4B46;
   --ink-soft:    #7C7B75;
-  --signal:      #C84E17;
-  --signal-dim:  rgba(200,78,23,0.08);
+  --signal:      #1A4FC4;
+  --signal-dim:  rgba(26,79,196,0.08);
   --go:          #2A7445;
   --go-dim:      rgba(42,116,69,0.09);
   --yield:       #9C7200;
@@ -24,8 +24,8 @@
     --ink:        #EDEBE5;
     --ink-mid:    #B2B0AA;
     --ink-soft:   #7C7B75;
-    --signal:     #E05A1E;
-    --signal-dim: rgba(224,90,30,0.12);
+    --signal:     #5B8BF0;
+    --signal-dim: rgba(91,139,240,0.12);
     --go:         #36965A;
     --go-dim:     rgba(54,150,90,0.12);
     --yield:      #C49B0A;
@@ -38,7 +38,7 @@
 :root[data-theme="dark"] {
   --bg:#0E0E0C; --surface:#1A1A17; --elevated:#232320;
   --ink:#EDEBE5; --ink-mid:#B2B0AA; --ink-soft:#7C7B75;
-  --signal:#E05A1E; --signal-dim:rgba(224,90,30,0.12);
+  --signal:#5B8BF0; --signal-dim:rgba(91,139,240,0.12);
   --go:#36965A; --go-dim:rgba(54,150,90,0.12);
   --yield:#C49B0A; --yield-dim:rgba(196,155,10,0.12);
   --border:rgba(237,235,229,0.06); --border-mid:rgba(237,235,229,0.12);
@@ -47,7 +47,7 @@
 :root[data-theme="light"] {
   --bg:#EDEBE5; --surface:#E3E1DA; --elevated:#D9D7CF;
   --ink:#0E0E0C; --ink-mid:#4C4B46; --ink-soft:#7C7B75;
-  --signal:#C84E17; --signal-dim:rgba(200,78,23,0.08);
+  --signal:#1A4FC4; --signal-dim:rgba(26,79,196,0.08);
   --go:#2A7445; --go-dim:rgba(42,116,69,0.09);
   --yield:#9C7200; --yield-dim:rgba(156,114,0,0.09);
   --border:rgba(14,14,12,0.07); --border-mid:rgba(14,14,12,0.13);
@@ -123,6 +123,15 @@ button, a, [role="button"] {
   color: var(--ink-soft);
   font-variant-numeric: tabular-nums;
 }
+
+.icon-btn {
+  margin: 0; background: transparent; border: none;
+  color: var(--ink-soft); padding: 6px;
+  border-radius: 6px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: color 0.15s ease;
+}
+.icon-btn:hover { color: var(--ink); }
 
 .demo-btn {
   margin: 0;
