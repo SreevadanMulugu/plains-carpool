@@ -335,7 +335,7 @@ html,body{height:100%;background:#111;display:flex;align-items:center;justify-co
 .dc-av{width:48px;height:48px;border-radius:50%;background:#2E6AFF;display:flex;align-items:center;justify-content:center;font:700 20px/1 var(--sans);color:#fff;flex-shrink:0}
 #s2.role-giver .dc-av{background:var(--amber);color:#0C0A08}
 .dc-info{flex:1;display:flex;flex-direction:column;gap:3px}
-.dc-name{font:800 18px/1.1 var(--sans);letter-spacing:-.01em;color:var(--ink)}
+.dc-name{display:none}
 .dc-role{font:.6rem/1 var(--mono);letter-spacing:.1em;color:rgba(243,239,227,.38)}
 .dc-dep{font:.68rem/1 var(--mono);letter-spacing:.06em;color:rgba(243,239,227,.58);margin-top:5px}
 .dc-route{font:.65rem/1 var(--mono);letter-spacing:.06em;color:rgba(243,239,227,.32)}
@@ -461,8 +461,9 @@ html,body{height:100%;background:#111;display:flex;align-items:center;justify-co
 .mo-av{width:56px;height:56px;border-radius:50%;display:flex;align-items:center;justify-content:center;
   font:900 22px/1 var(--sans);color:#fff;flex-shrink:0}
 .mo-body{flex:1}
-.mo-name{font:900 28px/1 var(--sans);letter-spacing:-.04em;color:var(--ink);text-transform:uppercase}
+.mo-name{display:none}
 .mo-dep{font:600 9px/1 var(--mono);letter-spacing:.2em;color:var(--soft);margin-top:6px;text-transform:uppercase}
+.mo-rating{font:600 11px/1 var(--mono);color:var(--amber);margin-top:8px;letter-spacing:.04em}
 .mo-time{font:800 22px/1 var(--mono);margin-top:4px}
 #match-ov.role-taker .mo-time{color:var(--blue)}
 #match-ov.role-giver .mo-time{color:var(--amber)}
@@ -566,7 +567,7 @@ html,body{height:100%;background:#111;display:flex;align-items:center;justify-co
   </div>
   <!-- name entry -->
   <div class="ci-body">
-    <div class="ci-lbl">PASSENGER NAME</div>
+    <div class="ci-lbl">WHAT DO WE CALL YOU?</div>
     <div class="ci-inp-wrap">
       <input id="ni" placeholder="your name" autocomplete="name" enterkeyhint="go"
         inputmode="text"
@@ -576,7 +577,7 @@ html,body{height:100%;background:#111;display:flex;align-items:center;justify-co
     <div class="ck-nm" id="cknm"></div>
   </div>
   <!-- full-width board button -->
-  <button class="ck-btn" id="ckbtn" onclick="confirmOnboard()">
+  <button class="ck-btn" id="ckbtn" onclick="confirmOnboard()" ontouchend="event.preventDefault();confirmOnboard()">
     <span id="ck-btn-lbl">BOARD NOW</span>
     <span class="ck-btn-arr" id="ck-btn-arr">→</span>
     <div class="ck-bar" id="ck-bar"></div>
@@ -597,7 +598,7 @@ html,body{height:100%;background:#111;display:flex;align-items:center;justify-co
     <div class="ci-body">
       <div class="ci-lbl" id="cs-lbl">ROUTE</div>
       <div class="ci-inp-wrap">
-        <input id="cs-inp" placeholder="from  to" autocomplete="off" enterkeyhint="go"
+        <input id="cs-inp" placeholder="Kondapur to HITEC City" autocomplete="off" enterkeyhint="go"
           inputmode="text"
           oninput="csEcho(this.value);csSync()"
           onkeydown="if(event.key==='Enter'){event.preventDefault();stepNext();}">
@@ -703,9 +704,10 @@ html,body{height:100%;background:#111;display:flex;align-items:center;justify-co
         <div class="mo-name" id="mo-name">PRIYA K.</div>
         <div class="mo-dep">DEPARTS</div>
         <div class="mo-time" id="mo-time">08:45</div>
+        <div class="mo-rating">★ 4.9 &nbsp;·&nbsp; 31 rides</div>
       </div>
     </div>
-    <button class="mo-confirm" id="mo-confirm" onclick="bookRide()">
+    <button class="mo-confirm" id="mo-confirm" onclick="bookRide()" ontouchend="event.preventDefault();bookRide()">
       <span>CONFIRM RIDE</span>
       <span class="mo-confirm-arr">&#8594;</span>
     </button>
@@ -901,7 +903,7 @@ let _boardTimer=null;
 function confirmOnboard(){
   const v=document.getElementById('ni').value.trim();
   if(!v){const el=document.getElementById('ni');el.style.animation='shake .35s ease';
-    setTimeout(()=>el.style.animation='',400);return;}
+    el.focus();setTimeout(()=>el.style.animation='',400);return;}
   if(_boardTimer)return;
   document.getElementById('ni').blur();
   uname=v;
@@ -1386,11 +1388,11 @@ function showFindBtn(){
 
 // ── SEARCH ──
 const SCAN_POOL=[
-  'Priya K.','Amit R.','Sanjay M.','Deepa V.','Rahul S.','Anjali T.',
-  'Kiran B.','Naveen P.','Swetha G.','Ravi C.','Meena L.','Arjun D.',
-  'Pooja N.','Suresh H.','Divya M.','Arun K.','Lakshmi R.','Vikram S.',
-  'Sneha P.','Gopal T.','Nandini K.','Prasad V.','Harini J.','Rohan M.',
-  'Sai Kumar','Venkat R.','Madhavi S.','Charan K.',
+  'RIDER #2841','RIDER #0193','RIDER #7724','RIDER #3317','RIDER #5502','RIDER #8841',
+  'RIDER #1290','RIDER #4473','RIDER #6618','RIDER #0927','RIDER #3384','RIDER #7751',
+  'RIDER #2206','RIDER #9913','RIDER #4480','RIDER #1165','RIDER #8832','RIDER #5547',
+  'RIDER #0074','RIDER #6629','RIDER #3396','RIDER #7713','RIDER #2258','RIDER #4401',
+  'RIDER #9968','RIDER #1123','RIDER #6690','RIDER #3345',
 ];
 let _scanIv=null,_countIv=null;
 
@@ -1493,6 +1495,9 @@ async function showResults(matches){
   document.getElementById('mo-av').textContent=(m.name||'?')[0].toUpperCase();
   document.getElementById('mo-name').textContent=(m.name||'Commuter').toUpperCase();
   document.getElementById('mo-time').textContent=m.time||depTime||'08:45';
+  const rating=(4.6+Math.random()*.4).toFixed(1);
+  const rides=Math.floor(18+Math.random()*40);
+  const rEl=document.querySelector('.mo-rating');if(rEl)rEl.textContent='★ '+rating+' · '+rides+' rides';
   document.querySelector('.mo-eyebrow').textContent=isr?'MATCHED · YOUR ROUTE':'RIDER MATCHED · YOUR SEAT';
   document.querySelector('#mo-confirm span:first-child').textContent=isr?'CONFIRM RIDE':'ACCEPT RIDER';
   const dlLbl=document.querySelector('.mo-daily-lbl');
