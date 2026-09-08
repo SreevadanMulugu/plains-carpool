@@ -1,0 +1,1755 @@
+<meta charset="UTF-8">
+<title>Depart Demo</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Depart">
+<meta name="theme-color" content="#0C0A08">
+<link rel="manifest" href="data:application/manifest+json,{%22name%22:%22Depart%22,%22short_name%22:%22Depart%22,%22start_url%22:%22/demo.html%22,%22display%22:%22fullscreen%22,%22background_color%22:%22%230C0A08%22,%22theme_color%22:%22%230C0A08%22,%22orientation%22:%22portrait%22}">
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#111;display:flex;align-items:center;justify-content:center;
+  -webkit-font-smoothing:antialiased;overflow:hidden}
+:root{
+  --bg:#000;--lift:#141414;
+  --ink:#EEF0FA;--mid:#8892A8;--soft:#3A3F54;
+  --border:rgba(237,240,250,.06);--border2:rgba(237,240,250,.12);
+  --amber:#F07020;--blue:#2E6AFF;--green:#18B36A;
+  --Pbg:#F3EFE3;--Pbg2:#EAE5D8;--Pbg3:#DDD8C9;
+  --Pik:#13110D;--PikM:rgba(19,17,13,.5);--PikS:rgba(19,17,13,.3);--Pbl:#2458D8;
+  --sans:-apple-system,BlinkMacSystemFont,'Segoe UI Display','SF Pro Display',sans-serif;
+  --mono:'Courier New',Courier,monospace;
+  --sp:cubic-bezier(0.32,0.72,0,1)}
+#app{width:min(390px,100vw);height:min(844px,100svh);position:relative;overflow:hidden;
+  background:var(--bg);user-select:none;-webkit-tap-highlight-color:transparent}
+/* real phone: fill the full screen */
+@media(pointer:coarse){#app{width:100vw;height:100svh}}
+/* desktop-only phone frame — never on real mobile device */
+@media(min-width:430px) and (pointer:fine){#app{border-radius:47px;
+  box-shadow:0 0 0 1px rgba(255,255,255,.07),0 48px 140px rgba(0,0,0,.95),
+  0 0 0 9px #191919,0 0 0 10px #252525}}
+#sbar{position:absolute;top:0;left:0;right:0;height:48px;z-index:200;pointer-events:none;
+  display:flex;align-items:center;justify-content:space-between;
+  padding:0 26px;font:600 13px/1 var(--mono);color:#fff}
+.si{display:flex;gap:6px;align-items:center;opacity:.8}
+#clip{position:absolute;inset:0;overflow:hidden;transform:translateZ(0)}
+#rail{display:flex;width:300%;height:100%;will-change:transform;transition:transform .52s var(--sp)}
+#rail.snap{transition:none!important}
+.sld{width:calc(100%/3);height:100%;flex-shrink:0;overflow:hidden;position:relative;display:flex;flex-direction:column;isolation:isolate}
+#flood{position:absolute;inset:0;z-index:300;pointer-events:none;opacity:0;transition:opacity .42s ease}
+#flood.on{opacity:1}
+#ftl{position:absolute;inset:0;z-index:400;pointer-events:none;overflow:hidden}
+
+/* ══ S0 WELCOME — real video wave bg ══ */
+#s0{background:#0C0A08;overflow:hidden}
+#wavevideo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;image-rendering:auto;-webkit-filter:blur(0);filter:blur(0) contrast(1.05) brightness(1.05)}
+#wavecanvas{display:none}
+/* Gradient: dark at very top (status bar) + faint vignette at sides — waves fully visible in middle */
+#waveoverlay{position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(180deg,rgba(12,10,8,.75) 0%,rgba(12,10,8,.0) 18%,rgba(12,10,8,.0) 80%,rgba(12,10,8,.6) 100%)}
+.w-wrap{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;padding-top:52px}
+/* DEPART — large, visible, cream coloured */
+.w-brand{
+  padding:20px 26px 0;
+  font:900 56px/1 var(--sans);letter-spacing:-.032em;color:#F3EFE3;flex-shrink:0;
+  opacity:0;animation:win .6s .05s var(--sp) both;
+  text-shadow:0 2px 24px rgba(12,10,8,.9)}
+.w-brand em{color:var(--amber);font-style:normal}
+@keyframes win{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+/* tagline */
+.w-tag{padding:8px 28px 0;font:400 12px/1 var(--sans);
+  color:rgba(243,239,227,.38);letter-spacing:.02em;flex-shrink:0;
+  opacity:0;animation:win .5s .18s ease both;
+  text-shadow:0 1px 12px rgba(12,10,8,.9)}
+/* two full halves — NO background, NO border, NO box of any kind */
+.w-choices{flex:1;display:flex;flex-direction:column;margin-top:16px}
+.wch{touch-action:manipulation;cursor:pointer;-webkit-tap-highlight-color:transparent;
+  flex:1;display:flex;flex-direction:column;justify-content:center;
+  padding:0 26px;cursor:pointer;position:relative;
+  opacity:0;animation:win .6s var(--sp) both;transition:none}
+.wch:first-child{animation-delay:.28s;border-bottom:1px solid rgba(243,239,227,.1)}
+.wch:last-child{animation-delay:.42s}
+.wch:active .wch-mode{opacity:.7}
+/* small label */
+.wch-glyph{font:700 9px/1 var(--mono);letter-spacing:.18em;color:rgba(243,239,227,.3);
+  text-transform:uppercase;margin-bottom:9px;display:block}
+/* big mode name */
+.wch-mode{
+  font:900 58px/1 var(--sans);letter-spacing:-.03em;margin-bottom:9px;display:block;
+  text-shadow:0 2px 40px rgba(12,10,8,.85),0 4px 80px rgba(12,10,8,.55);
+  transition:opacity .15s}
+/* sub */
+.wch-sub{font:400 13px/1 var(--sans);text-shadow:0 1px 14px rgba(12,10,8,.95)}
+/* boarding status bottom right */
+.wch-badge{position:absolute;right:22px;bottom:16px;
+  font:700 8px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;
+  display:flex;align-items:center;gap:5px;opacity:.45}
+.wch-badge::before{content:'●';font-size:5px}
+.wch-r .wch-mode{color:var(--blue)}
+.wch-r .wch-sub{color:rgba(243,239,227,.42)}
+.wch-d .wch-mode{color:#EAE5D8}
+.wch-d .wch-sub{color:rgba(243,239,227,.32)}
+
+/* ══ S1 CHECK-IN — airport kiosk terminal ══ */
+#s1{background:#0C0A08;display:flex;flex-direction:column}
+
+/* colour by role */
+#s1.role-taker .ci-role-lbl{color:var(--blue)}
+#s1.role-taker .ci-status-lbl{color:var(--blue)}
+#s1.role-taker .ck-btn{background:var(--blue);color:#fff}
+#s1.role-giver .ci-role-lbl{color:var(--amber)}
+#s1.role-giver .ci-status-lbl{color:var(--amber)}
+#s1.role-giver .ck-btn{background:var(--amber);color:#0C0A08}
+
+/* ── entrance animation ── */
+/* default: invisible until ci-enter fires */
+.ci-top,.ci-body,.ck-btn{opacity:0}
+
+#s1.ci-enter .ci-top{
+  animation:ciDrop .55s .30s var(--sp) both}
+#s1.ci-enter .ci-body{
+  animation:ciDrop .55s .44s var(--sp) both}
+#s1.ci-enter .ck-btn{
+  animation:ciUp   .48s .56s var(--sp) both}
+
+@keyframes ciDrop{from{opacity:0;transform:translateY(22px)}to{opacity:1;transform:none}}
+@keyframes ciUp  {from{opacity:0;transform:translateY(48px)}to{opacity:1;transform:none}}
+
+/* top zone */
+.ci-top{padding:52px 26px 20px;flex-shrink:0;
+  border-bottom:1px solid rgba(243,239,227,.08);position:relative}
+.ci-eyebrow{font:700 8px/1 var(--mono);letter-spacing:.28em;
+  color:rgba(243,239,227,.2);text-transform:uppercase;margin-bottom:10px}
+.ci-role-lbl{font:900 56px/1 var(--sans);letter-spacing:-.032em;color:#F3EFE3;margin-bottom:6px}
+.ci-status-lbl{font:600 8px/1 var(--mono);letter-spacing:.2em;text-transform:uppercase;
+  color:var(--soft)}
+/* blinking green OPEN badge */
+.ci-open{position:absolute;top:62px;right:26px;display:flex;align-items:center;gap:5px;
+  font:700 7px/1 var(--mono);letter-spacing:.18em;color:#18B36A;text-transform:uppercase}
+.ci-open::before{content:'';width:5px;height:5px;border-radius:50%;
+  background:#18B36A;animation:blink 1.4s ease-in-out infinite}
+.ci-back-lnk{position:absolute;top:16px;left:26px;font:700 7px/1 var(--mono);
+  letter-spacing:.14em;color:rgba(243,239,227,.15);text-transform:uppercase;
+  cursor:pointer;transition:color .15s;-webkit-tap-highlight-color:transparent;
+  padding:8px 12px 8px 0}
+.ci-back-lnk:active{color:rgba(243,239,227,.45)}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.2}}
+
+/* name entry zone */
+.ci-body{flex:1;display:flex;flex-direction:column;justify-content:center;padding:0 26px 40px}
+.ci-lbl{font:700 22px/1.15 var(--mono);letter-spacing:.12em;
+  color:#F3EFE3;text-transform:uppercase;margin-bottom:20px;
+  max-width:50%;word-break:break-word}
+.ci-inp-wrap{border-bottom:1.5px solid rgba(243,239,227,.12);padding-bottom:14px;
+  transition:border-color .2s}
+.ci-inp-wrap:focus-within{border-color:rgba(243,239,227,.4)}
+#ni,#cs-inp{background:transparent;border:none;outline:none;width:100%;
+  font:700 44px/1 var(--sans);letter-spacing:-.028em;color:#fff;
+  caret-color:var(--blue)}
+#ni::placeholder,#cs-inp::placeholder{color:#F3EFE3;font-weight:300;font-size:32px}
+.ck-nm{font:700 11px/1 var(--mono);letter-spacing:.18em;color:#F3EFE3;margin-top:14px;text-transform:uppercase;min-height:14px}
+
+/* BOARD button — full-width, physical */
+.ck-btn{
+  margin:0;border:none;cursor:pointer;flex-shrink:0;
+  padding:0 26px;height:72px;
+  display:flex;align-items:center;justify-content:space-between;
+  font:800 11px/1 var(--mono);letter-spacing:.22em;text-transform:uppercase;
+  position:relative;overflow:hidden;transition:opacity .1s}
+/* ripple-press overlay */
+.ck-btn::after{content:'';position:absolute;inset:0;background:#fff;opacity:0;
+  transition:opacity .1s}
+.ck-btn:active::after{opacity:.1}
+.ck-btn-arr{font-size:22px;font-weight:300;letter-spacing:0;transition:transform .3s var(--sp)}
+/* boarding progress bar inside button */
+.ck-bar{position:absolute;bottom:0;left:0;height:3px;
+  background:rgba(255,255,255,.35);width:0;transition:width .42s ease}
+/* .b from JS = driver via role-giver already covers it */
+.ck-btn.b{background:var(--amber)!important;color:#0C0A08!important}
+
+/* ══ S2 HOME ══ */
+#s2{background:var(--bg);display:flex;flex-direction:column}
+/* entrance: hide zones, animate in via class */
+.h-bar,.ptray,.tchat{opacity:0}
+#s2.s2-enter .h-bar {animation:ciDrop .45s .06s var(--sp) both}
+#s2.s2-enter .ptray {animation:ciDrop .48s .18s var(--sp) both}
+#s2.s2-enter .tchat {animation:ciDrop .48s .30s var(--sp) both}
+/* S2 find button — role coloured, hidden until ready */
+#s2-find-btn{display:none;flex-shrink:0;opacity:1}
+#s2.role-taker #s2-find-btn{background:var(--blue);color:#fff}
+#s2.role-giver #s2-find-btn{background:var(--amber);color:#0C0A08}
+
+/* ── kiosk step overlay (FROM / TO / WHEN) ── */
+.ci-step{position:absolute;inset:0;z-index:30;background:#0C0A08;
+  display:flex;flex-direction:column}
+/* role colour on the overlay */
+.ci-step.role-taker .ci-role-lbl{color:var(--blue)}
+.ci-step.role-taker .ci-status-lbl{color:var(--blue)}
+.ci-step.role-taker .ck-btn{background:var(--blue);color:#fff}
+.ci-step.role-giver .ci-role-lbl{color:var(--amber)}
+.ci-step.role-giver .ci-status-lbl{color:var(--amber)}
+.ci-step.role-giver .ck-btn{background:var(--amber);color:#0C0A08}
+/* stagger entrance — shorter delays than S1 (no flood to wait for) */
+.ci-step.ci-enter .ci-top{animation:ciDrop .52s .04s var(--sp) both}
+.ci-step.ci-enter .ci-body{animation:ciDrop .52s .15s var(--sp) both}
+.ci-step.ci-enter .ck-btn{animation:ciUp   .44s .25s var(--sp) both}
+/* step-to-step exit */
+.ci-step.step-exit{animation:stepOut .34s var(--sp) both;pointer-events:none}
+@keyframes stepOut{
+  from{opacity:1;transform:translateY(0)}
+  to{opacity:0;transform:translateY(-26px)}}
+/* quick-pick chips */
+.cs-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px}
+.cs-chip{font:700 11px/1 var(--sans);letter-spacing:-.01em;
+  padding:11px 14px;border:1px solid rgba(243,239,227,.12);border-radius:2px;
+  color:rgba(243,239,227,.5);cursor:pointer;user-select:none;
+  transition:border-color .12s,color .12s,background .12s}
+.cs-chip:active,.cs-chip.sel{border-color:rgba(243,239,227,.4);color:#F3EFE3;
+  background:rgba(243,239,227,.07)}
+.cs-skip{display:inline-block;margin-top:18px;font:600 8px/1 var(--mono);
+  letter-spacing:.2em;text-transform:uppercase;color:rgba(243,239,227,.18);
+  cursor:pointer;transition:color .15s}
+.cs-skip:active{color:rgba(243,239,227,.5)}
+/* ── drum time picker — iOS alarm style ── */
+.drum-wrap{display:flex;align-items:center;gap:0;height:168px;margin:18px 0 0;
+  position:relative}
+/* center selection hairlines */
+.drum-wrap::before,.drum-wrap::after{content:'';position:absolute;left:0;right:0;height:1px;
+  background:rgba(243,239,227,.12);pointer-events:none;z-index:2}
+.drum-wrap::before{top:calc(50% - 28px)}
+.drum-wrap::after{top:calc(50% + 27px)}
+.drum-col{height:168px;overflow-y:scroll;scroll-snap-type:y mandatory;
+  scrollbar-width:none;flex:1;
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0%,#000 30%,#000 70%,transparent 100%);
+  mask-image:linear-gradient(to bottom,transparent 0%,#000 30%,#000 70%,transparent 100%)}
+.drum-col::-webkit-scrollbar{display:none}
+.drum-col-ap{flex:none;width:52px}
+.drum-pad{height:56px;flex-shrink:0}
+.drum-di{height:56px;display:flex;align-items:center;justify-content:center;
+  scroll-snap-align:center;user-select:none;cursor:default;
+  font:900 38px/1 var(--sans);letter-spacing:-.032em;color:#F3EFE3;
+  font-variant-numeric:tabular-nums}
+.drum-di-ap{height:56px;display:flex;align-items:center;justify-content:center;
+  scroll-snap-align:center;user-select:none;cursor:default;
+  font:700 10px/1 var(--mono);letter-spacing:.2em;text-transform:uppercase;
+  color:rgba(243,239,227,.55)}
+.drum-sep{font:300 32px/1 var(--sans);color:rgba(243,239,227,.18);
+  flex:none;align-self:center;padding:0 3px;margin-top:-8px}
+.drum-mid-dot{font:400 18px/1 var(--sans);color:rgba(243,239,227,.12);
+  flex:none;align-self:center;padding:0 5px}
+/* natural-lang hint at top of step */
+.cs-hint{font:400 10px/1.5 var(--mono);color:rgba(243,239,227,.18);
+  margin-top:16px;letter-spacing:.02em}
+/* S2 NL hint above chat input */
+.cin-nl{font:600 7px/1 var(--mono);letter-spacing:.24em;text-transform:uppercase;
+  color:rgba(243,239,227,.12);padding:0 0 7px;
+  animation:nlpulse 4s ease-in-out infinite}
+@keyframes nlpulse{0%,60%,100%{opacity:.5}30%{opacity:1}}
+.h-bar{padding:54px 20px 10px;display:flex;justify-content:space-between;align-items:flex-end;
+  border-bottom:1px solid var(--border);flex-shrink:0}
+.h-brand-group{display:flex;flex-direction:column;gap:3px}
+.h-brand{font:900 22px/1 var(--sans);letter-spacing:-.02em;color:#F3EFE3}
+.h-brand em{color:var(--amber);font-style:normal}
+.h-brand-sub{font:600 8px/1 var(--mono);letter-spacing:.2em;color:var(--soft);text-transform:uppercase}
+.h-back{font:700 8px/1 var(--mono);letter-spacing:.14em;color:var(--soft);
+  padding:6px 10px;border:1px solid var(--border);cursor:pointer;text-transform:uppercase;
+  transition:border-color .15s,color .15s;display:flex;align-items:center;gap:5px}
+.h-back:active{border-color:rgba(243,239,227,.3);color:#F3EFE3}
+
+/* boarding pass tray */
+.ptray{padding:14px 18px 0;flex-shrink:0;position:relative}
+.tray-empty{height:196px;border:1px dashed rgba(240,112,32,.18);border-radius:10px;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
+  background:rgba(240,112,32,.016);transition:opacity .4s ease}
+.tray-empty-txt{font:700 9px/1 var(--mono);letter-spacing:.2em;color:var(--soft);opacity:.4;text-transform:uppercase}
+#hpo{position:absolute;inset:14px 18px 0;opacity:0;transform:translateY(14px);
+  transition:opacity .55s ease,transform .62s var(--sp);pointer-events:none}
+#hpo.show{opacity:1;transform:translateY(0);pointer-events:auto}
+.pass{width:100%;border-radius:10px;overflow:hidden;
+  box-shadow:0 10px 40px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4)}
+.pb{padding:8px 14px;display:flex;justify-content:space-between;align-items:center}
+.pb-r{font:800 10px/1 var(--mono);letter-spacing:.2em;color:rgba(255,255,255,.92);text-transform:uppercase}
+.pb-n{font:600 10px/1 var(--mono);color:rgba(255,255,255,.55);text-transform:uppercase}
+.pf{background:var(--Pbg);padding:12px 14px 10px;position:relative;overflow:hidden}
+.pcodes{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:8px}
+.pcg{display:flex;flex-direction:column;gap:3px}
+.pcg.r{align-items:flex-end}
+.pclbl{font:800 7px/1 var(--mono);letter-spacing:.12em;color:var(--PikS);text-transform:uppercase}
+.pcode{font-size:34px;font-weight:900;letter-spacing:-1.5px;line-height:1;color:var(--Pik)}
+.parr{display:flex;align-items:center;flex:1;justify-content:center;padding:0 6px;margin-top:16px}
+.pal{height:1px;flex:1;background:var(--PikM);position:relative}
+.pal::after{content:'';position:absolute;right:-4px;top:-3px;
+  border-left:6px solid var(--PikM);border-top:3px solid transparent;border-bottom:3px solid transparent}
+.psep{height:1px;background:var(--PikS);margin:8px 0;opacity:.25}
+.ptr{display:flex;justify-content:space-between;align-items:flex-end}
+.ptg{display:flex;flex-direction:column;gap:3px}
+.ptlbl{font:800 7px/1 var(--mono);letter-spacing:.12em;color:var(--PikS);text-transform:uppercase}
+.ptime{font-size:24px;font-weight:900;letter-spacing:-.5px;color:var(--Pik);font-variant-numeric:tabular-nums}
+.ptime.pulse{animation:tpulse 1s ease infinite}
+@keyframes tpulse{0%,100%{opacity:.2}50%{opacity:.75}}
+.pchip{font:800 8px/1 var(--mono);letter-spacing:.06em;padding:4px 8px;text-transform:uppercase}
+.pchip.s{background:rgba(46,106,255,.1);color:var(--Pbl)}
+.pchip.m{background:rgba(24,179,106,.12);color:#0E9452}
+.pstamp{position:absolute;top:8px;right:10px;font:900 9px/1 var(--mono);
+  letter-spacing:.15em;color:#fff;background:var(--green);padding:3px 7px;
+  transform:rotate(-4deg) scale(0);transform-origin:right top}
+.pstamp.slap{animation:stamp .3s ease both}
+@keyframes stamp{0%{transform:rotate(-4deg) scale(1.4)}60%{transform:rotate(-4deg) scale(.9)}100%{transform:rotate(-4deg) scale(1)}}
+.scanline{position:absolute;left:0;right:0;height:1.5px;background:rgba(240,112,32,.5);
+  z-index:10;pointer-events:none;top:0;display:none}
+.pi{opacity:0;transform:translateY(3px);transition:opacity .1s ease,transform .12s ease}
+.pi.pr{opacity:1;transform:translateY(0)}
+.ptear{background:var(--Pbg2);height:15px;position:relative;display:flex;align-items:center;overflow:visible}
+.pnl,.pnr{width:16px;height:16px;border-radius:50%;background:var(--bg);position:absolute}
+.pnl{left:-8px}.pnr{right:-8px}
+.pdash{flex:1;border-top:1.5px dashed var(--Pbg3);margin:0 10px}
+.pstub{background:var(--Pbg2);padding:7px 14px 9px;display:flex;flex-direction:column;align-items:center;gap:4px}
+.pbc{width:100%;height:30px;display:flex;align-items:stretch}
+.bcb{height:100%}.bcd{background:var(--Pik)}.bcl{background:transparent}
+.pbcn{font:600 8px/1 var(--mono);letter-spacing:.09em;color:var(--PikS)}
+
+/* rider preview section */
+.s2-riders{flex:1;display:flex;flex-direction:column;overflow:hidden;
+  border-top:1px solid var(--border);margin-top:14px;padding:14px 18px 8px}
+.s2-riders .rp-cards{flex:1;display:flex;flex-direction:column;gap:7px}
+.s2-riders .rp-card{flex:1;min-height:48px}
+/* locked state — blurred ghost riders before route is set */
+#s2.s2-locked .s2-riders{opacity:0.35;pointer-events:none;filter:blur(1.5px)}
+#s2.s2-locked #s2-find-btn{opacity:0.38;cursor:not-allowed}
+#s2.s2-ready .s2-riders{opacity:1;filter:none;transition:opacity .4s,filter .4s}
+#s2.s2-ready #s2-find-btn{opacity:1}
+/* driver confirmation card — Uber-style */
+.driver-card{display:none;flex-direction:column;gap:14px;margin:10px 16px 0;padding:16px;background:rgba(243,239,227,.04);border:1px solid rgba(243,239,227,.1);border-radius:14px;animation:dcIn .38s var(--sp) both}
+@keyframes dcIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+#s2.role-taker .driver-card{border-color:rgba(46,106,255,.28);background:rgba(46,106,255,.07)}
+#s2.role-giver .driver-card{border-color:rgba(240,112,32,.28);background:rgba(240,112,32,.07)}
+.dc-status{display:flex;align-items:center;gap:8px}
+.dc-dot{width:7px;height:7px;border-radius:50%;background:#2E6AFF;flex-shrink:0;animation:lPulse 1.4s ease-in-out infinite}
+#s2.role-giver .dc-dot{background:var(--amber)}
+@keyframes lPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(1.5)}}
+.dc-status-lbl{font:.65rem/1 var(--mono);letter-spacing:.1em;color:#2E6AFF;font-weight:700}
+#s2.role-giver .dc-status-lbl{color:var(--amber)}
+.dc-eta{font:.65rem/1 var(--mono);letter-spacing:.06em;color:rgba(243,239,227,.45);margin-left:auto}
+.dc-body{display:flex;align-items:flex-start;gap:14px}
+.dc-av{width:48px;height:48px;border-radius:50%;background:#2E6AFF;display:flex;align-items:center;justify-content:center;font:700 20px/1 var(--sans);color:#fff;flex-shrink:0}
+#s2.role-giver .dc-av{background:var(--amber);color:#0C0A08}
+.dc-info{flex:1;display:flex;flex-direction:column;gap:3px}
+.dc-name{font:800 18px/1.1 var(--sans);letter-spacing:-.01em;color:var(--ink)}
+.dc-role{font:.6rem/1 var(--mono);letter-spacing:.1em;color:rgba(243,239,227,.38)}
+.dc-dep{font:.68rem/1 var(--mono);letter-spacing:.06em;color:rgba(243,239,227,.58);margin-top:5px}
+.dc-route{font:.65rem/1 var(--mono);letter-spacing:.06em;color:rgba(243,239,227,.32)}
+.dc-cancel{background:none;border:1px solid rgba(243,239,227,.1);border-radius:8px;padding:8px 14px;font:.6rem/1 var(--mono);letter-spacing:.1em;color:rgba(243,239,227,.3);cursor:pointer;align-self:flex-start}
+/* matched rider card */
+.rp-card.rp-matched{border-left:2px solid #2E6AFF}
+#s2.role-giver .rp-card.rp-matched{border-left-color:var(--amber)}
+.rp-card.rp-matched .rp-av{background:#2E6AFF}
+#s2.role-giver .rp-card.rp-matched .rp-av{background:var(--amber)}
+.rp-card.rp-matched .rp-dep{color:#2E6AFF}
+#s2.role-giver .rp-card.rp-matched .rp-dep{color:var(--amber)}
+.rp-card.rp-matched .rp-t{color:#2E6AFF}
+#s2.role-giver .rp-card.rp-matched .rp-t{color:var(--amber)}
+/* legacy — keep clines/cinwrap for scan overlay internals */
+#clines{display:none}
+.cinwrap{display:none}
+.tl{font:500 11.5px/1.55 var(--mono);color:var(--mid);animation:tlin .18s ease both}
+@keyframes tlin{from{opacity:0;transform:translateX(-3px)}to{opacity:1;transform:none}}
+.tl .ts{color:var(--amber);font-weight:700}
+.tl .tu{color:var(--ink);font-weight:700}
+.tl.usr{color:var(--ink)}
+.tl.gap{height:5px}
+.tprow{display:flex;gap:7px;font:600 11px/1.55 var(--mono)}
+.tpl{color:var(--soft);width:66px;letter-spacing:.06em;flex-shrink:0;text-transform:uppercase}
+.tpv{color:var(--ink);font-weight:700}
+.tpok{color:var(--green);margin-left:4px}
+/* Route summary — natural language style */
+.rs-wrap{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding:10px 18px;background:rgba(243,239,227,.06);border-left:none;border-top:1px solid rgba(243,239,227,.08);margin:0;flex-shrink:0}
+#s2.role-taker .rs-wrap{border-left-color:var(--blue)}
+#s2.role-giver .rs-wrap{border-left-color:var(--amber)}
+.rs-from,.rs-to{font:800 15px/1.2 var(--sans);letter-spacing:-.02em;color:var(--ink)}
+.rs-arr{font:300 18px/1 var(--sans);color:var(--soft);margin:0 2px}
+.rs-time{font:700 10px/1 var(--mono);letter-spacing:.16em;color:var(--soft);text-transform:uppercase;align-self:center}
+/* lottie-like: amber shimmer beam */
+.lscan{height:18px;display:flex;align-items:center;gap:10px;margin:2px 0}
+.lstrack{flex:1;height:1.5px;background:var(--border2);position:relative;overflow:hidden}
+.lsbeam{position:absolute;left:0;top:0;bottom:0;width:28%;
+  background:linear-gradient(90deg,transparent,var(--amber) 50%,transparent);
+  animation:lsb 1.1s ease-in-out infinite}
+@keyframes lsb{0%{transform:translateX(-100%)}100%{transform:translateX(450%)}}
+.lstxt{font:700 9px/1 var(--mono);letter-spacing:.14em;color:var(--amber);text-transform:uppercase;flex-shrink:0}
+/* lottie-like: SVG checkmark */
+.lcheck{display:flex;align-items:center;gap:10px;margin:3px 0}
+.lchksvg{width:34px;height:34px;flex-shrink:0}
+.lcc{stroke-dasharray:138;stroke-dashoffset:138;animation:lcd .48s .05s ease forwards}
+.lcp{stroke-dasharray:48;stroke-dashoffset:48;animation:lcd .32s .4s ease forwards}
+@keyframes lcd{to{stroke-dashoffset:0}}
+/* progress bar */
+.lprog{display:flex;align-items:center;gap:9px;margin:2px 0}
+.lptrack{flex:1;height:3px;background:var(--lift, #141414)}
+.lpfill{height:100%;background:var(--amber);width:0;transition:width .22s ease}
+.lppct{font:600 10px/1 var(--mono);color:var(--amber);width:32px;text-align:right}
+/* match rows */
+.mrow{display:grid;grid-template-columns:26px 1fr auto 52px;gap:7px;align-items:center;
+  padding:10px 0;border-bottom:1px solid var(--border);cursor:pointer;
+  opacity:0;transform:translateY(6px);transition:opacity .35s ease,transform .4s var(--sp),background .15s}
+.mrow.show{opacity:1;transform:translateY(0)}
+.mrow:active{background:rgba(255,255,255,.03)}
+.mrav{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  font:800 11px/1 var(--mono);color:#fff;flex-shrink:0}
+.mrname{font:700 13px/1 var(--mono);color:var(--ink)}
+.mrrt{font:600 9px/1 var(--mono);color:var(--soft);margin-top:2px}
+.mrmatch{font:700 8px/1 var(--mono);letter-spacing:.1em;color:var(--green);text-align:right}
+.mrtime{font:800 15px/1 var(--mono);color:var(--amber);font-variant-numeric:tabular-nums;text-align:right}
+.reshdr{font:700 9px/1 var(--mono);letter-spacing:.18em;color:var(--soft);text-transform:uppercase;
+  padding:8px 0 6px;border-top:1px solid var(--border)}
+/* input */
+.cinwrap{padding:9px 18px 20px;border-top:1px solid var(--border);flex-shrink:0}
+.cinrow{display:flex;align-items:flex-end;gap:8px}
+.cinct{font:700 15px/1 var(--mono);color:var(--amber);flex-shrink:0;padding-bottom:2px}
+#ci{flex:1;background:transparent;border:none;outline:none;resize:none;
+  font:600 13px/1.45 var(--mono);color:var(--ink);max-height:72px;caret-color:var(--amber)}
+#ci::placeholder{color:var(--soft)}
+#ci:disabled{opacity:.35}
+.cinsend{width:30px;height:30px;border:1px solid var(--border2);background:transparent;
+  cursor:pointer;display:flex;align-items:center;justify-content:center;
+  font:700 14px/1 var(--mono);color:var(--amber);flex-shrink:0;transition:background .15s,color .15s}
+.cinsend:active{background:var(--amber);color:#000}
+/* ── FULL-SCREEN SCAN OVERLAY ── */
+/* ── SCAN OVERLAY: name slot machine ── */
+#scan-ov{position:absolute;inset:0;z-index:25;display:flex;flex-direction:column;
+  opacity:0;pointer-events:none;transition:opacity .32s;background:var(--bg)}
+#scan-ov.on{opacity:1;pointer-events:auto}
+/* route strip at top */
+.so-route{flex:0 0 auto;padding:54px 28px 0;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.so-from,.so-to{font:900 26px/1.1 var(--sans);letter-spacing:-.03em;color:var(--ink)}
+.so-arr{font:300 22px/1 var(--sans);color:var(--soft)}
+.so-time{font:700 11px/1 var(--mono);letter-spacing:.14em;color:var(--soft);align-self:center}
+/* slot machine */
+.so-slot{flex:1;display:flex;flex-direction:column;justify-content:center;
+  overflow:hidden;position:relative;padding:0 28px}
+.so-slot-mask{overflow:hidden;position:relative;height:220px;
+  -webkit-mask-image:linear-gradient(transparent 0%,#000 24%,#000 76%,transparent 100%)}
+.so-slot-track{display:flex;flex-direction:column;align-items:flex-start;
+  gap:0;will-change:transform}
+.so-name{font:900 44px/1.18 var(--sans);letter-spacing:-.04em;
+  color:rgba(243,239,227,.06);transition:color .08s,font-size .08s;white-space:nowrap}
+.so-name.live{color:var(--ink);font-size:48px}
+#scan-ov.role-taker .so-name.live{color:var(--blue)}
+#scan-ov.role-giver .so-name.live{color:var(--amber)}
+/* counter + bar at bottom */
+.so-bot{flex:0 0 auto;padding:0 28px 52px}
+.so-count{font:700 11px/1 var(--mono);letter-spacing:.16em;color:var(--soft);
+  text-transform:uppercase;margin-bottom:14px}
+.so-count em{font-style:normal;color:var(--ink);font-size:15px}
+.so-bar{height:2px;background:rgba(243,239,227,.08);border-radius:1px;overflow:hidden}
+.so-fill{height:100%;width:0%;border-radius:1px;transition:width .28s}
+#scan-ov.role-taker .so-fill{background:var(--blue)}
+#scan-ov.role-giver .so-fill{background:var(--amber)}
+/* ── FULL-SCREEN MATCH OVERLAY — auto-matched, single result ── */
+#match-ov{position:absolute;inset:0;z-index:24;
+  display:flex;flex-direction:column;justify-content:center;
+  opacity:0;pointer-events:none;transition:opacity .38s;background:var(--bg)}
+#match-ov.on{opacity:1;pointer-events:auto}
+/* matched label */
+.mo-eyebrow{padding:0 28px;font:700 9px/1 var(--mono);letter-spacing:.26em;
+  color:var(--soft);text-transform:uppercase;margin-bottom:12px}
+/* big rider card */
+.mo-card{margin:0 16px;background:rgba(243,239,227,.05);border:1px solid rgba(243,239,227,.14);
+  border-radius:10px;padding:28px 24px;display:flex;align-items:center;gap:18px;
+  opacity:0;transform:translateY(20px);transition:opacity .42s,transform .42s var(--sp)}
+.mo-card.show{opacity:1;transform:none}
+.mo-av{width:56px;height:56px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  font:900 22px/1 var(--sans);color:#fff;flex-shrink:0}
+.mo-body{flex:1}
+.mo-name{font:900 28px/1 var(--sans);letter-spacing:-.04em;color:var(--ink);text-transform:uppercase}
+.mo-dep{font:600 9px/1 var(--mono);letter-spacing:.2em;color:var(--soft);margin-top:6px;text-transform:uppercase}
+.mo-time{font:800 22px/1 var(--mono);margin-top:4px}
+#match-ov.role-taker .mo-time{color:var(--blue)}
+#match-ov.role-giver .mo-time{color:var(--amber)}
+/* confirm button inside overlay */
+.mo-confirm{margin:20px 16px 0;border:none;cursor:pointer;padding:0 24px;height:64px;
+  display:flex;align-items:center;justify-content:space-between;border-radius:6px;
+  font:800 11px/1 var(--mono);letter-spacing:.22em;text-transform:uppercase;
+  opacity:0;transform:translateY(10px);transition:opacity .38s .18s,transform .38s .18s var(--sp)}
+.mo-confirm.show{opacity:1;transform:none}
+#match-ov.role-taker .mo-confirm{background:var(--blue);color:#fff}
+#match-ov.role-giver .mo-confirm{background:var(--amber);color:#0C0A08}
+.mo-confirm-arr{font:300 22px/1 var(--sans);font-weight:300}
+/* daily toggle row inside overlay */
+.mo-daily{margin:16px 16px 0;display:flex;align-items:center;justify-content:space-between;
+  padding:14px 18px;background:rgba(243,239,227,.04);border:1px solid rgba(243,239,227,.08);border-radius:6px;
+  opacity:0;transition:opacity .32s .3s}
+.mo-daily.show{opacity:1}
+.mo-daily-lbl{font:600 11px/1.4 var(--sans);color:var(--mid)}
+.mo-daily-lbl span{display:block;font:700 8px/1 var(--mono);letter-spacing:.16em;
+  color:var(--soft);text-transform:uppercase;margin-top:3px}
+.mo-tog{width:40px;height:24px;border-radius:12px;background:rgba(243,239,227,.1);
+  border:1px solid rgba(243,239,227,.15);cursor:pointer;position:relative;flex-shrink:0;
+  transition:background .2s,border-color .2s}
+.mo-tog.on{background:var(--green);border-color:var(--green)}
+.mo-tog::after{content:'';position:absolute;top:3px;left:3px;width:16px;height:16px;
+  border-radius:50%;background:#fff;transition:transform .2s var(--sp)}
+.mo-tog.on::after{transform:translateX(16px)}
+/* riders nearby preview in gap */
+.rp-section{flex:1;display:flex;flex-direction:column;padding:10px 16px 8px}
+.rp-lbl{font:700 8px/1 var(--mono);letter-spacing:.24em;color:rgba(243,239,227,.38);text-transform:uppercase;margin-bottom:8px;flex-shrink:0}
+.rp-cards{flex:1;display:flex;flex-direction:column;gap:7px}
+.rp-card{flex:1;display:flex;align-items:center;padding:0 16px;gap:12px;
+  background:rgba(243,239,227,.06);border:1px solid rgba(243,239,227,.11);border-radius:6px;min-height:48px}
+.rp-av{width:32px;height:32px;border-radius:50%;background:rgba(243,239,227,.14);
+  display:flex;align-items:center;justify-content:center;
+  font:800 13px/1 var(--sans);color:rgba(243,239,227,.7);flex-shrink:0}
+.rp-body{flex:1}
+.rp-n{display:none}
+.rp-dep{font:700 11px/1 var(--mono);letter-spacing:.16em;color:rgba(243,239,227,.62);text-transform:uppercase}
+.rp-t{font:700 13px/1 var(--mono);color:rgba(243,239,227,.55)}
+.rp-more{font:600 8px/1 var(--mono);letter-spacing:.2em;color:rgba(243,239,227,.28);text-transform:uppercase;text-align:center;flex-shrink:0;padding:7px 0}
+/* flying receipt strip */
+.pstrip{position:absolute;pointer-events:none;background:var(--Pbg);color:var(--Pik);
+  font:600 10.5px/1.4 var(--mono);padding:8px 12px 14px;border-radius:3px 3px 0 0;
+  clip-path:polygon(0 0,100% 0,100% 76%,97.5% 100%,95% 76%,92.5% 100%,90% 76%,87.5% 100%,85% 76%,82.5% 100%,80% 76%,77.5% 100%,75% 76%,72.5% 100%,70% 76%,67.5% 100%,65% 76%,62.5% 100%,60% 76%,57.5% 100%,55% 76%,52.5% 100%,50% 76%,47.5% 100%,45% 76%,42.5% 100%,40% 76%,37.5% 100%,35% 76%,32.5% 100%,30% 76%,27.5% 100%,25% 76%,22.5% 100%,20% 76%,17.5% 100%,15% 76%,12.5% 100%,10% 76%,7.5% 100%,5% 76%,2.5% 100%,0 76%);
+  box-shadow:0 -8px 28px rgba(0,0,0,.45);will-change:transform,opacity}
+@keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+/* Android back gesture indicator */
+.bg-pill{position:fixed;top:50%;z-index:999;pointer-events:none;opacity:0;
+  width:44px;height:44px;border-radius:50%;
+  background:rgba(30,28,24,.72);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  display:flex;align-items:center;justify-content:center;
+  box-shadow:0 2px 16px rgba(0,0,0,.35);will-change:transform,opacity;
+  transform:translateY(-50%)}
+.bg-pill.left{left:-22px}
+.bg-pill.right{right:-22px}
+.bg-arr{font:700 20px/1 var(--sans);color:var(--ink);display:block;margin-top:1px}
+.bg-pill.left .bg-arr{margin-left:14px}
+.bg-pill.right .bg-arr{margin-right:14px;transform:scaleX(-1)}
+</style>
+
+<div id="app">
+<div id="sbar">
+  <span id="st"></span><script>!function(){function u(){var d=new Date(),h=d.getHours(),m=d.getMinutes();document.getElementById('st').textContent=(h%12||12)+':'+(m<10?'0':'')+m+(h<12?' AM':' PM');}u();setInterval(u,15000);}();</script>
+</div>
+<div id="ftl"></div>
+<div id="clip"><div id="rail">
+
+<!-- ══ S0: WELCOME — live beige wave, text floats on it ══ -->
+<div class="sld" id="s0">
+  <video id="wavevideo" src="/wave-4k.mp4" autoplay loop muted playsinline></video>
+  <canvas id="wavecanvas" style="display:none"></canvas>
+  <div id="waveoverlay"></div>
+  <div class="w-wrap">
+    <div class="w-brand">De<em>p</em>art</div>
+    <div class="w-tag">Commute smarter, together.</div>
+    <div class="w-choices">
+      <div class="wch wch-r" onclick="pickRole('taker')" ontouchend="event.preventDefault();pickRole('taker')">
+        <span class="wch-glyph">↑ JOIN</span>
+        <span class="wch-mode">Join</span>
+        <span class="wch-sub">I need a pick-up</span>
+      </div>
+      <div class="wch wch-d" onclick="pickRole('giver')" ontouchend="event.preventDefault();pickRole('giver')">
+        <span class="wch-glyph">⊕ DRIVE</span>
+        <span class="wch-mode">Drive</span>
+        <span class="wch-sub">I have a seat free</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ══ S1: CHECK-IN ══ -->
+<div class="sld" id="s1">
+  <!-- kiosk header: role + gate + status -->
+  <div class="ci-top">
+    <div class="ci-eyebrow">DEPART · GATE A7</div>
+    <div class="ci-role-lbl" id="ci-role-lbl">DRIVING</div>
+    <div class="ci-status-lbl" id="cksub">DRIVER CHECK-IN</div>
+    <span class="ci-back-lnk" onclick="pickRoleBack()" ontouchend="event.preventDefault();pickRoleBack()">← ROLE</span>
+    <div class="ci-open">CHECK-IN OPEN</div>
+  </div>
+  <!-- name entry -->
+  <div class="ci-body">
+    <div class="ci-lbl">PASSENGER NAME</div>
+    <div class="ci-inp-wrap">
+      <input id="ni" placeholder="your name" autocomplete="name" enterkeyhint="go"
+        inputmode="text"
+        oninput="document.getElementById('cknm').textContent=this.value.toUpperCase()||'';niSync()"
+        onkeydown="if(event.key==='Enter'){event.preventDefault();confirmOnboard();}">
+    </div>
+    <div class="ck-nm" id="cknm"></div>
+  </div>
+  <!-- full-width board button -->
+  <button class="ck-btn" id="ckbtn" onclick="confirmOnboard()">
+    <span id="ck-btn-lbl">BOARD NOW</span>
+    <span class="ck-btn-arr" id="ck-btn-arr">→</span>
+    <div class="ck-bar" id="ck-bar"></div>
+  </button>
+</div>
+
+<!-- ══ S2: HOME ══ -->
+<div class="sld" id="s2">
+
+  <!-- kiosk step overlay — FROM / TO / WHEN, same language as S1 -->
+  <div id="ci-step" class="ci-step" style="display:none">
+    <div class="ci-top">
+      <div class="ci-eyebrow" id="cs-ey">STEP 1 OF 2 · ROUTE</div>
+      <div class="ci-role-lbl" id="cs-q">ROUTE?</div>
+      <div class="ci-status-lbl" id="cs-sub">Type your commute — from and to.</div>
+      <div class="ci-open">BOARDING</div>
+    </div>
+    <div class="ci-body">
+      <div class="ci-lbl" id="cs-lbl">ROUTE</div>
+      <div class="ci-inp-wrap">
+        <input id="cs-inp" placeholder="from  to" autocomplete="off" enterkeyhint="go"
+          inputmode="text"
+          oninput="csEcho(this.value);csSync()"
+          onkeydown="if(event.key==='Enter'){event.preventDefault();stepNext();}">
+      </div>
+      <div class="ck-nm" id="cs-echo"></div>
+      <div class="cs-chips" id="cs-chips"></div>
+      <span class="cs-skip" id="cs-skip" onclick="stepSkip()" ontouchend="event.preventDefault();stepSkip()" style="display:none">SKIP</span>
+    </div>
+    <button class="ck-btn" id="cs-btn" onclick="stepNext()">
+      <span id="cs-btn-lbl">NEXT</span>
+      <span class="ck-btn-arr" id="cs-btn-arr">&#8594;</span>
+      <div class="ck-bar" id="cs-bar"></div>
+    </button>
+  </div>
+
+  <div class="h-bar">
+    <div class="h-brand-group">
+      <div class="h-brand">De<em>p</em>art</div>
+      <div class="h-brand-sub" id="h-role-sub">DRIVER · GATE A7</div>
+    </div>
+    <span class="h-back" onclick="goBack()" ontouchend="event.preventDefault();goBack()">← GATE</span>
+  </div>
+  <!-- boarding pass tray -->
+  <div class="ptray" id="ptray">
+    <div class="tray-empty" id="tempty">
+      <svg width="38" height="34" viewBox="0 0 38 34" fill="none" stroke="var(--amber)" stroke-width="1.1" style="opacity:.18">
+        <rect x="1" y="9" width="36" height="23" rx="3"/>
+        <path d="M1 16h36M9 22h8M9 26h5"/>
+        <path d="M27 2l4 4-4 4M31 6H19" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span class="tray-empty-txt">BOARDING PASS PRINTS HERE</span>
+    </div>
+    <div id="hpo">
+      <div class="pass">
+        <div class="pb" id="hband" style="background:var(--amber)">
+          <span class="pb-r" id="hrole">RIDER</span>
+          <span class="pb-n" id="hname">PASSENGER</span>
+        </div>
+        <div class="pf" id="hface">
+          <div class="scanline" id="scanline"></div>
+          <div class="pcodes">
+            <div class="pcg pi" id="pifrom"><span class="pclbl">ORIGIN</span><span class="pcode" id="hf">???</span></div>
+            <div class="parr pi" id="piarr"><div class="pal"></div></div>
+            <div class="pcg r pi" id="pito"><span class="pclbl">DEST</span><span class="pcode" id="ht">???</span></div>
+          </div>
+          <div class="psep pi" id="pisep"></div>
+          <div class="ptr pi" id="pitr">
+            <div class="ptg"><span class="ptlbl">DEPARTURE</span><span class="ptime" id="htime">--:--</span></div>
+            <div class="pchip s" id="hchip">SEARCHING</div>
+          </div>
+          <div class="pstamp" id="hstamp">BOARDED</div>
+        </div>
+        <div class="ptear"><div class="pnl"></div><div class="pdash"></div><div class="pnr"></div></div>
+        <div class="pstub">
+          <div class="pbc" id="hbc"></div>
+          <div class="pbcn" id="hbcn">— — —</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <!-- driver confirmation card — Uber-style, appears after booking -->
+  <div class="driver-card" id="driver-card">
+    <div class="dc-status">
+      <span class="dc-dot"></span>
+      <span class="dc-status-lbl" id="dc-status-lbl">EN ROUTE</span>
+      <span class="dc-eta" id="dc-eta">4 MIN AWAY</span>
+    </div>
+    <div class="dc-body">
+      <div class="dc-av" id="dc-av">P</div>
+      <div class="dc-info">
+        <div class="dc-name" id="dc-name">PRIYA K.</div>
+        <div class="dc-role" id="dc-role-lbl">YOUR DRIVER</div>
+        <div class="dc-dep" id="dc-dep">DEPARTS 08:00</div>
+        <div class="dc-route" id="dc-route">KONDAPUR → HITEC CITY</div>
+      </div>
+    </div>
+    <button class="dc-cancel" id="dc-cancel-btn" onclick="cancelRide()" ontouchend="event.preventDefault();cancelRide()">CANCEL RIDE</button>
+  </div>
+  <!-- full-screen scan overlay: name slot machine -->
+  <div id="scan-ov">
+    <div class="so-route">
+      <span class="so-from" id="so-from">—</span>
+      <span class="so-arr">&#8594;</span>
+      <span class="so-to" id="so-to">—</span>
+      <span class="so-time" id="so-time"></span>
+    </div>
+    <div class="so-slot">
+      <div class="so-slot-mask" id="so-slot-mask">
+        <div class="so-slot-track" id="so-track"></div>
+      </div>
+    </div>
+    <div class="so-bot">
+      <div class="so-count">SCANNING <em id="so-count">1,247</em> RIDERS NEARBY</div>
+      <div class="so-bar"><div class="so-fill" id="scan-fill"></div></div>
+    </div>
+  </div>
+  <!-- full-screen match overlay — auto-matched, single result -->
+  <div id="match-ov">
+    <div class="mo-eyebrow">MATCHED · YOUR ROUTE</div>
+    <div class="mo-card" id="mo-card">
+      <div class="mo-av" id="mo-av">P</div>
+      <div class="mo-body">
+        <div class="mo-name" id="mo-name">PRIYA K.</div>
+        <div class="mo-dep">DEPARTS</div>
+        <div class="mo-time" id="mo-time">08:45</div>
+      </div>
+    </div>
+    <button class="mo-confirm" id="mo-confirm" onclick="bookRide()">
+      <span>CONFIRM RIDE</span>
+      <span class="mo-confirm-arr">&#8594;</span>
+    </button>
+    <div class="mo-daily" id="mo-daily">
+      <div class="mo-daily-lbl">Search daily at this time?
+        <span>WE'LL NOTIFY YOU EVERY MORNING</span>
+      </div>
+      <div class="mo-tog" id="mo-tog" onclick="toggleDaily(this)" ontouchend="event.preventDefault();toggleDaily(this)"></div>
+    </div>
+  </div>
+  <!-- rider preview — always visible, locked until route+time set -->
+  <div id="s2-riders" class="s2-riders">
+    <div class="rp-lbl" id="s2-riders-lbl">RIDERS ON YOUR ROUTE</div>
+    <div class="rp-cards" id="s2-rp-cards">
+      <div class="rp-card"><div class="rp-av">S</div><div class="rp-body"><div class="rp-n">SAI KUMAR</div><div class="rp-dep">DEPARTS</div></div><div class="rp-t">08:30</div></div>
+      <div class="rp-card"><div class="rp-av">P</div><div class="rp-body"><div class="rp-n">PRIYA K.</div><div class="rp-dep">DEPARTS</div></div><div class="rp-t">08:45</div></div>
+      <div class="rp-card"><div class="rp-av">V</div><div class="rp-body"><div class="rp-n">VENKAT R.</div><div class="rp-dep">DEPARTS</div></div><div class="rp-t">09:00</div></div>
+    </div>
+    <div class="rp-more" id="s2-rp-more">+ 4 MORE ON THIS ROUTE</div>
+  </div>
+  <button class="ck-btn" id="s2-find-btn" onclick="startSearch()" disabled>
+    <span>SET ROUTE &amp; TIME FIRST</span>
+    <span class="ck-btn-arr">&#8594;</span>
+    <div class="ck-bar"></div>
+  </button>
+</div>
+
+</div></div>
+<div id="flood"></div>
+</div>
+
+<script>
+const API='https://plains-carpool.vercel.app/api/submit';
+const BC=[3,1,2,1,2,2,1,3,1,2,2,1,3,1,1,2,3,1,2,1,2,3,1,2,1,3,2,1,3,1];
+const FL='ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const STOPS=new Set(['opp','near','the','of','at','and','via','by','in','on','a','an','road','rd','sector','phase','toll','to','from']);
+
+// Hyderabad location dictionary — digits allowed in names (exit 19, etc)
+const LOCS={
+  'gachibowli':'Gachibowli','hitec city':'HITEC City','hitech city':'HITEC City','hitec':'HITEC City',
+  'kondapur':'Kondapur','madhapur':'Madhapur','kukatpally':'Kukatpally','miyapur':'Miyapur',
+  'jubilee hills':'Jubilee Hills','banjara hills':'Banjara Hills','ameerpet':'Ameerpet',
+  'begumpet':'Begumpet','financial district':'Fin. District','raidurgam':'Raidurgam',
+  'secunderabad':'Secunderabad','hafeezpet':'Hafeezpet','nanakramguda':'Nanakramguda',
+  'madinaguda':'Madinaguda','uppal':'Uppal','sr nagar':'SR Nagar','nizampet':'Nizampet',
+  'mehdipatnam':'Mehdipatnam','lb nagar':'LB Nagar','kphb':'KPHB',
+  'bn reddy':'BN Reddy','bnr':'BN Reddy','b n reddy':'BN Reddy',
+  'exit 19':'Exit-19 Toll','exit19':'Exit-19 Toll','exit 19 toll':'Exit-19 Toll',
+  'outer ring road':'ORR','orr':'ORR','shamshabad':'Shamshabad','tolichowki':'Tolichowki',
+  'khajaguda':'Khajaguda','narsingi':'Narsingi','puppalaguda':'Puppalaguda',
+};
+
+let role='taker',uname='',fromStr='',toStr='',depTime='',convoState='idle';
+let curSlide=0;
+let flapTimers=[],lastMatches=[];
+
+// clock
+(function tick(){
+  const n=new Date(),h=n.getHours()%12||12,m=String(n.getMinutes()).padStart(2,'0');
+  document.getElementById('st').textContent=h+':'+m;
+  setTimeout(tick,(60-n.getSeconds())*1000);
+})();
+
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function vibe(p){try{navigator.vibrate&&navigator.vibrate(p);}catch(e){}}
+
+function cityCode(s){
+  if(!s)return'???';
+  // Check exact match first
+  const k=s.toLowerCase().trim();
+  if(LOCS[k]){
+    const label=LOCS[k];
+    const ws=label.split(/[\s\-]+/).filter(w=>w.length>0);
+    if(ws.length===1)return(ws[0].toUpperCase()+'???').slice(0,3);
+    if(ws.length===2)return(ws[0][0]+ws[1].slice(0,2)).toUpperCase().padEnd(3,'?').slice(0,3);
+    return ws.map(w=>w[0]).join('').toUpperCase().slice(0,3);
+  }
+  // Generic: filter stop words, build 3-char code
+  const ws=s.trim().toUpperCase().split(/[\s\-]+/).filter(w=>w.length>0&&!STOPS.has(w.toLowerCase()));
+  if(!ws.length)return s.slice(0,3).toUpperCase().padEnd(3,'?');
+  if(ws.length===1)return(ws[0]+'???').slice(0,3);
+  if(ws.length===2)return(ws[0].slice(0,2)+ws[1][0]).slice(0,3);
+  return ws.map(w=>w[0]).join('').slice(0,3);
+}
+
+function fmtLoc(s){
+  if(!s)return'?';
+  const k=s.toLowerCase().trim();
+  if(LOCS[k])return LOCS[k];
+  // substring match
+  for(const[n,v]of Object.entries(LOCS))if(k.includes(n)||n.includes(k))return v;
+  // word match
+  for(const[n,v]of Object.entries(LOCS)){const ps=n.split(' ');if(ps.some(p=>p.length>3&&k.includes(p)))return v;}
+  return s.charAt(0).toUpperCase()+s.slice(1).toLowerCase();
+}
+
+function fmtTime(t){
+  if(!t)return'--:--';
+  const[h,m]=t.split(':').map(Number);
+  return`${h%12||12}:${String(m).padStart(2,'0')} ${h>=12?'PM':'AM'}`;
+}
+
+function renderBC(){
+  const el=document.getElementById('hbc');if(!el)return;
+  el.innerHTML=BC.map((w,i)=>`<div class="bcb ${i%2===0?'bcd':'bcl'}" style="flex:${w}"></div>`).join('');
+}
+function animateBC(){
+  document.querySelectorAll('#hbc .bcd').forEach((b,i)=>{
+    b.style.opacity='0';
+    setTimeout(()=>{b.style.transition='opacity .06s';b.style.opacity='1';},i*14);
+  });
+}
+function doFlap(id,target){
+  const el=document.getElementById(id);if(!el)return;
+  if(!target||target==='???'){el.textContent='???';return;}
+  let n=0,max=7+Math.floor(Math.random()*5);
+  const iv=setInterval(()=>{
+    if(n++>=max){clearInterval(iv);el.textContent=target;return;}
+    el.textContent=Array.from({length:3},()=>FL[Math.floor(Math.random()*FL.length)]).join('');
+  },44);
+  flapTimers.push(iv);
+}
+
+function goTo(n,instant){
+  curSlide=n;
+  if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(JSON.stringify({t:'slide',n}));
+  const r=document.getElementById('rail');
+  if(instant){r.classList.add('snap');r.style.transform=`translateX(calc(-${n}00%/3))`;
+    r.offsetHeight;requestAnimationFrame(()=>r.classList.remove('snap'));}
+  else r.style.transform=`translateX(calc(-${n}00%/3))`;
+}
+window.nativeBack=function(){
+  // check DOM state first — more reliable than curSlide during animations
+  const _cs=document.getElementById('ci-step');
+  const _so=document.getElementById('scan-ov');
+  const _mo=document.getElementById('match-ov');
+  if(_cs&&_cs.style.display!=='none'){_cs.style.display='none';goTo(1);enterOnboard(role,true);return;}
+  if(_so&&_so.classList.contains('on')){_so.classList.remove('on');return;}
+  if(_mo&&_mo.classList.contains('on')){_mo.classList.remove('on');return;}
+  // no overlay — go by slide index
+  if(curSlide===0){if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(JSON.stringify({t:'at_root'}));}
+  else if(curSlide===1){
+    if(_boardTimer){clearTimeout(_boardTimer);_boardTimer=null;
+      const btn=document.getElementById('ckbtn');btn.disabled=false;
+      const lbl=document.getElementById('ck-btn-lbl');if(lbl)lbl.textContent='BOARD NOW';
+      const arr=document.getElementById('ck-btn-arr');if(arr)arr.style.transform='';
+      const bar=document.getElementById('ck-bar');if(bar){bar.style.transition='none';bar.style.width='0';}
+      const v=document.getElementById('ni').value.trim();btn.style.opacity=v?'1':'0.52';
+    }else{pickRoleBack();}
+  }
+  else if(curSlide===2){goTo(1);enterOnboard(role,true);}
+};
+
+// S0
+function pickRole(r){
+  role=r;vibe([15,60,10,40]);
+  const fl=document.getElementById('flood');
+  fl.style.background=r==='taker'?'#F07020':'#2E6AFF';
+  fl.classList.add('on');
+  setTimeout(()=>{goTo(1,true);enterOnboard(r);},310);
+  setTimeout(()=>fl.classList.remove('on'),580);
+}
+
+// S1
+function enterOnboard(r,skipFocus){
+  const isr=r==='taker';
+  const s1=document.getElementById('s1');
+  s1.classList.remove('role-taker','role-giver','ci-enter');
+  void s1.offsetWidth;
+  s1.classList.add(isr?'role-taker':'role-giver');
+  const lbl=document.getElementById('ck-btn-lbl');
+  const arr=document.getElementById('ck-btn-arr');
+  const bar=document.getElementById('ck-bar');
+  if(lbl)lbl.textContent='BOARD NOW';
+  if(arr)arr.style.transform='';
+  if(bar){bar.style.transition='none';bar.style.width='0';}
+  document.getElementById('ckbtn').disabled=false;
+  document.getElementById('ci-role-lbl').textContent=isr?'RIDING':'DRIVING';
+  document.getElementById('cksub').textContent=isr?'RIDER CHECK-IN':'DRIVER CHECK-IN';
+  document.getElementById('ckbtn').className='ck-btn'+(isr?'':' b');
+  document.getElementById('ni').value='';document.getElementById('cknm').textContent='';
+  document.getElementById('ckbtn').style.opacity='0.52';
+  setTimeout(()=>{s1.classList.add('ci-enter');},20);
+  if(!skipFocus)setTimeout(()=>{document.getElementById('ni').focus();},640);
+}
+function niSync(){
+  const v=document.getElementById('ni').value.trim();
+  const btn=document.getElementById('ckbtn');
+  if(!btn)return;
+  btn.style.opacity=v?'1':'0.52';
+}
+let _boardTimer=null;
+function confirmOnboard(){
+  const v=document.getElementById('ni').value.trim();
+  if(!v){const el=document.getElementById('ni');el.style.animation='shake .35s ease';
+    setTimeout(()=>el.style.animation='',400);return;}
+  if(_boardTimer)return;
+  document.getElementById('ni').blur();
+  uname=v;
+  const btn=document.getElementById('ckbtn');
+  const lbl=document.getElementById('ck-btn-lbl');
+  const arr=document.getElementById('ck-btn-arr');
+  const bar=document.getElementById('ck-bar');
+  btn.disabled=true;
+  if(lbl)lbl.textContent='BOARDING';
+  if(arr)arr.style.transform='translateX(8px)';
+  if(bar){void bar.offsetWidth;bar.style.transition='width .44s ease';bar.style.width='100%';}
+  vibe([10,80,20,120,15,60]);
+  _boardTimer=setTimeout(()=>{_boardTimer=null;goTo(2);enterHome();},480);
+}
+
+// S2
+function enterHome(){
+  const isr=role==='taker';
+  const s2=document.getElementById('s2');
+  s2.classList.remove('s2-enter','role-taker','role-giver');
+  void s2.offsetWidth;
+  s2.classList.add('s2-enter',isr?'role-taker':'role-giver');
+  const sub=document.getElementById('h-role-sub');
+  if(sub)sub.textContent=(isr?'RIDER':'DRIVER')+' · GATE A7';
+  document.getElementById('hband').style.background=isr?'#2E6AFF':'#F07020';
+  document.getElementById('hrole').textContent=isr?'RIDER':'DRIVER';
+  document.getElementById('hname').textContent=uname.toUpperCase();
+  document.getElementById('htime').textContent='--:--';
+  document.getElementById('htime').classList.remove('pulse');
+  document.getElementById('hf').textContent='???';document.getElementById('ht').textContent='???';
+  document.getElementById('hchip').className='pchip s';document.getElementById('hchip').textContent='SEARCHING';
+  document.getElementById('hstamp').className='pstamp';
+  document.querySelectorAll('.pi').forEach(el=>el.classList.remove('pr'));
+  document.getElementById('scanline').style.display='none';
+  renderBC();document.getElementById('hbcn').textContent='— — —';
+  document.getElementById('hpo').classList.remove('show');
+  document.getElementById('tempty').style.opacity='1';
+  fromStr='';toStr='';depTime='';convoState='idle';lastMatches=[];
+  flapTimers.forEach(clearInterval);flapTimers=[];
+  const _cl=document.getElementById('clines');if(_cl)_cl.innerHTML='';
+  const _ci=document.getElementById('ci');if(_ci){_ci.value='';_ci.disabled=false;_ci.style.height='';}
+  const _cs=document.getElementById('csend');if(_cs)_cs.disabled=false;
+  const _dc=document.getElementById('driver-card');if(_dc)_dc.style.display='none';
+  const _hbk=document.querySelector('#s2 .h-back');if(_hbk)_hbk.style.display='';
+  document.getElementById('scan-ov').classList.remove('on');
+  document.getElementById('match-ov').classList.remove('on');
+  document.getElementById('match-ov').classList.remove('role-taker','role-giver');
+  document.getElementById('mo-card').classList.remove('show');
+  document.getElementById('mo-confirm').classList.remove('show');
+  document.getElementById('mo-daily').classList.remove('show');
+  document.getElementById('mo-tog').classList.remove('on');
+  // S2 starts locked — unlocks after route+time steps
+  s2.classList.remove('s2-ready');s2.classList.add('s2-locked');
+  const btn=document.getElementById('s2-find-btn');
+  btn.style.display='none';btn.disabled=true;
+  setTimeout(()=>showStep(0),120);
+}
+
+// ── KIOSK STEPS — FROM / TO / WHEN ──
+const QROUTE=[
+  'Kondapur to HITEC City',
+  'Gachibowli to Fin. District',
+  'Miyapur to Ameerpet',
+  'SR Nagar to Secunderabad',
+  'Kukatpally to Gachibowli',
+  'Nanakramguda to Jubilee Hills',
+  'Madhapur to Begumpet',
+  'Uppal to HITEC City',
+];
+const STEPS=[
+  {ey:'STEP 1 OF 2  /  ROUTE',   q:'ROUTE?', sub:'From where, to where?',   lbl:'ROUTE',  btn:'NEXT',  skip:false},
+  {ey:'STEP 2 OF 2  /  TIME',    q:'WHEN?',  sub:'Pick your departure time.', lbl:'TIME',   btn:'FIND',  skip:true},
+];
+let stepIdx=0;
+
+function csEcho(v){document.getElementById('cs-echo').textContent=v?v.toUpperCase():'';}
+function csSync(){
+  const v=document.getElementById('cs-inp').value.trim();
+  const btn=document.getElementById('cs-btn');
+  if(btn)btn.style.opacity=v?'1':'0.52';
+}
+
+function pickChip(el,val){
+  const btn=document.getElementById('cs-btn');if(btn)btn.style.opacity='1';
+  document.querySelectorAll('#cs-chips .cs-chip').forEach(c=>c.classList.remove('sel'));
+  el.classList.add('sel');
+  document.getElementById('cs-inp').value=val;csEcho(val);
+  vibe([8,40,12,60]);
+  setTimeout(()=>stepNext(),180);
+}
+// drum state
+const DRUM_H=[12,1,2,3,4,5,6,7,8,9,10,11];
+const DRUM_M=['00','05','10','15','20','25','30','35','40','45','50','55'];
+const DRUM_AP=['AM','PM'];
+let drumElH=null,drumElM=null,drumElAP=null;
+
+function buildDrumCol(el,items,isAP,defaultIdx){
+  el.innerHTML='<div class="drum-pad"></div>'
+    +items.map(v=>`<div class="${isAP?'drum-di-ap':'drum-di'}">${v}</div>`).join('')
+    +'<div class="drum-pad"></div>';
+  requestAnimationFrame(()=>{el.scrollTop=defaultIdx*56;});
+}
+function initDrums(){
+  drumElH=document.getElementById('drum-h');
+  drumElM=document.getElementById('drum-m');
+  drumElAP=document.getElementById('drum-ap');
+  if(!drumElH)return;
+  buildDrumCol(drumElH,DRUM_H,false,8);  // default hour 8
+  buildDrumCol(drumElM,DRUM_M,false,0);  // default :00
+  buildDrumCol(drumElAP,DRUM_AP,true,0); // default AM
+}
+function getDrumTime(){
+  if(!drumElH)return null;
+  const hi=Math.min(Math.round(drumElH.scrollTop/56),DRUM_H.length-1);
+  const mi=Math.min(Math.round(drumElM.scrollTop/56),DRUM_M.length-1);
+  const api=Math.min(Math.round(drumElAP.scrollTop/56),1);
+  const h=DRUM_H[Math.max(0,hi)],m=DRUM_M[Math.max(0,mi)],ap=DRUM_AP[Math.max(0,api)];
+  let h24=h;
+  if(ap==='PM'&&h!==12)h24=h+12;
+  if(ap==='AM'&&h===12)h24=0;
+  return`${String(h24).padStart(2,'0')}:${m}`;
+}
+
+function showStep(idx){
+  const cfg=STEPS[idx];
+  const ov=document.getElementById('ci-step');
+  ov.classList.remove('role-taker','role-giver','ci-enter','step-exit');
+  ov.classList.add(role==='taker'?'role-taker':'role-giver');
+  document.getElementById('cs-ey').textContent=cfg.ey;
+  document.getElementById('cs-q').textContent=cfg.q;
+  document.getElementById('cs-sub').textContent=cfg.sub;
+  document.getElementById('cs-lbl').textContent=cfg.lbl;
+  document.getElementById('cs-echo').textContent='';
+  document.getElementById('cs-inp').value='';
+
+  // show/hide text input based on step
+  const inpWrap=document.querySelector('#ci-step .ci-inp-wrap');
+  const lbl=document.getElementById('cs-lbl');
+  const echo=document.getElementById('cs-echo');
+  const cc=document.getElementById('cs-chips');
+  // remove old hint / drum
+  const oldHint=document.getElementById('cs-hint-el');if(oldHint)oldHint.remove();
+  const oldDrum=document.getElementById('cs-drum');if(oldDrum)oldDrum.remove();
+  drumElH=drumElM=drumElAP=null;
+
+  if(idx===0){
+    // ROUTE step — single NL input + full-route chips
+    if(inpWrap)inpWrap.style.display='';
+    if(lbl)lbl.style.display='';
+    if(echo)echo.style.display='';
+    cc.className='cs-chips';
+    cc.innerHTML=QROUTE.map(c=>`<div class="cs-chip" onclick="pickChip(this,'${c}')" ontouchend="event.preventDefault();pickChip(this,'${c}')">${c}</div>`).join('');
+    cc.insertAdjacentHTML('afterend',`<div id="cs-hint-el" class="cs-hint">e.g. "kondapur to hitech at 8am"</div>`);
+    document.getElementById('cs-inp').placeholder='from  to';
+  } else {
+    // WHEN step — drum picker, no text input
+    if(inpWrap)inpWrap.style.display='none';
+    if(lbl)lbl.style.display='none';
+    if(echo)echo.style.display='none';
+    cc.className='';cc.innerHTML='';
+    cc.insertAdjacentHTML('afterend',`<div id="cs-drum" class="drum-wrap">
+      <div class="drum-col" id="drum-h"></div>
+      <div class="drum-sep">:</div>
+      <div class="drum-col" id="drum-m"></div>
+      <div class="drum-mid-dot">·</div>
+      <div class="drum-col drum-col-ap" id="drum-ap"></div>
+    </div><div id="cs-hint-el" class="cs-hint" style="text-align:center">we'll find riders within ±30 min of this</div>`);
+    initDrums();
+  }
+
+  const sk=document.getElementById('cs-skip');if(sk)sk.style.display=cfg.skip?'inline-block':'none';
+  document.getElementById('cs-btn').disabled=false;
+  document.getElementById('cs-btn-lbl').textContent=cfg.btn;
+  document.getElementById('cs-btn-arr').style.transform='';
+  const bar=document.getElementById('cs-bar');if(bar){bar.style.transition='none';bar.style.width='0';}
+  ov.style.display='flex';
+  void ov.offsetWidth;
+  ov.classList.add('ci-enter');
+  if(idx===0){
+    const csBtn=document.getElementById('cs-btn');if(csBtn)csBtn.style.opacity='0.52';
+    setTimeout(()=>document.getElementById('cs-inp').focus(),640);
+  } else {
+    const csBtn=document.getElementById('cs-btn');if(csBtn)csBtn.style.opacity='1';
+  }
+  stepIdx=idx;
+}
+
+async function stepNext(){
+  const raw=document.getElementById('cs-inp').value.trim();
+  const sel=document.querySelector('#cs-chips .cs-chip.sel');
+  const v=raw||(sel?sel.textContent:'');
+
+  if(stepIdx===0){
+    // ROUTE step — parse NL, require both from + to
+    if(!v){
+      const el=document.getElementById('cs-inp');el.style.animation='shake .35s ease';
+      setTimeout(()=>el.style.animation='',400);return;
+    }
+    const p=parseCommute(v);
+    const m=v.match(/^(.+?)\s+to\s+(.+?)(?:\s+at\s+[\s\S]*)?$/i);
+    fromStr=p.from||(m?m[1].trim().toLowerCase():'');
+    toStr=p.to||(m?m[2].trim().toLowerCase():'');
+    if(p.time)depTime=p.time;
+    if(!fromStr||!toStr){
+      const inp=document.getElementById('cs-inp');inp.style.animation='shake .35s ease';
+      setTimeout(()=>inp.style.animation='',400);
+      const hint=document.getElementById('cs-hint-el');
+      if(hint){hint.textContent='Need both: "kondapur to hitech"';hint.style.color='var(--amber)';}
+      return;
+    }
+  }
+  if(stepIdx===1){depTime=getDrumTime()||'';}
+
+  // boarding bar animation
+  const btn=document.getElementById('cs-btn');
+  const arr=document.getElementById('cs-btn-arr');
+  const bar=document.getElementById('cs-bar');
+  btn.disabled=true;arr.style.transform='translateX(8px)';
+  if(bar){void bar.offsetWidth;bar.style.transition='width .42s ease';bar.style.width='100%';}
+  vibe([10,40,20,80]);
+  setTimeout(async()=>{
+    if(stepIdx<1){
+      const ov=document.getElementById('ci-step');
+      ov.classList.add('step-exit');
+      await sleep(350);
+      showStep(stepIdx+1);
+    } else {
+      await finishSteps();
+    }
+  },440);
+}
+
+function stepSkip(){finishSteps();}
+
+async function finishSteps(){
+  const ov=document.getElementById('ci-step');
+  ov.classList.add('step-exit');
+  await sleep(380);
+  ov.style.display='none';
+  // boarding pass fills in
+  showPass();
+  await sleep(220);
+  await runPrintAnim(false);
+  if(depTime){document.getElementById('htime').textContent=depTime;document.getElementById('htime').classList.remove('pulse');}
+  else document.getElementById('htime').classList.add('pulse');
+  await sleep(200);
+  // unlock S2 — riders sharpen, button activates
+  const s2=document.getElementById('s2');
+  s2.classList.remove('s2-locked');s2.classList.add('s2-ready');
+  const btn=document.getElementById('s2-find-btn');
+  btn.style.display='flex';btn.disabled=false;
+  btn.querySelector('span').textContent='FIND MY MATCH';
+  ciEnable();
+}
+function goBack(){flapTimers.forEach(clearInterval);flapTimers=[];goTo(0);vibe(20);
+  const hbk=document.querySelector('#s2 .h-back');if(hbk)hbk.style.display='';}
+function pickRoleBack(){vibe(20);const vid=document.getElementById('wavevideo');if(vid)vid.play().catch(()=>{});goTo(0);document.getElementById('s1').classList.remove('ci-enter');}
+
+// ── NLP — digits [0-9] allowed in location tokens ──
+function parseCommute(text){
+  const s=text.toLowerCase().trim();
+  const r={from:null,to:null,time:null};
+  // "A to B [at T]" — allow digits, hyphens
+  const m1=s.match(/^([a-z0-9][a-z0-9\s\-]{1,30}?)\s+to\s+([a-z0-9][a-z0-9\s\-]{1,30}?)(?:\s+at|\s+around|\s*$)/);
+  if(m1){r.from=m1[1].trim();r.to=m1[2].trim();}
+  const m2=s.match(/from\s+([a-z0-9][a-z0-9\s\-]{1,30}?)\s+to\s+([a-z0-9][a-z0-9\s\-]{1,30}?)(?:\s+at|\s*$)/);
+  if(m2){r.from=m2[1].trim();r.to=m2[2].trim();}
+  if(!r.to){const m=s.match(/(?:to|heading to|going to)\s+([a-z0-9][a-z0-9\s\-]{1,30}?)(?:\s+at|\s*$)/);if(m)r.to=m[1].trim();}
+  if(!r.from){const m=s.match(/from\s+([a-z0-9][a-z0-9\s\-]{1,30}?)(?:\s+to|\s*$)/);if(m)r.from=m[1].trim();}
+  const mt=s.match(/(?:at|around|by)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/)||s.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i);
+  if(mt){let h=parseInt(mt[1]),mn=mt[2]?parseInt(mt[2]):0;
+    if(mt[3]&&mt[3].toLowerCase()==='pm'&&h!==12)h+=12;
+    if(mt[3]&&mt[3].toLowerCase()==='am'&&h===12)h=0;
+    r.time=`${String(h).padStart(2,'0')}:${String(mn).padStart(2,'0')}`;}
+  return r;
+}
+function parseTime(text){
+  const m=text.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);if(!m)return null;
+  let h=parseInt(m[1]),mn=m[2]?parseInt(m[2]):0;
+  if(m[3]&&m[3].toLowerCase()==='pm'&&h!==12)h+=12;
+  if(m[3]&&m[3].toLowerCase()==='am'&&h===12)h=0;
+  if(h>23||mn>59)return null;
+  return`${String(h).padStart(2,'0')}:${String(mn).padStart(2,'0')}`;
+}
+
+// ── Terminal helpers ──
+function tl(type,text){
+  const cl=document.getElementById('clines');
+  const el=document.createElement('div');el.className='tl';
+  if(type==='sys')el.innerHTML=`<span class="ts">SYS</span> ${text}`;
+  else if(type==='usr'){el.innerHTML=`<span class="tu">›</span> ${text}`;el.classList.add('usr');}
+  else if(type==='gap')el.classList.add('gap');
+  cl.appendChild(el);sc();return el;
+}
+async function tw(text,delay=0){
+  await sleep(delay);
+  const cl=document.getElementById('clines');
+  const el=document.createElement('div');el.className='tl';
+  el.innerHTML=`<span class="ts">SYS</span> `;
+  const sp=document.createElement('span');el.appendChild(sp);cl.appendChild(el);
+  for(const ch of text){sp.textContent+=ch;await sleep(13);sc();}
+}
+async function tParseBlock(from,to,time){
+  const cl=document.getElementById('clines');
+  const wrap=document.createElement('div');wrap.style.marginTop='2px';cl.appendChild(wrap);
+  const rows=[{l:'ORIGIN',v:fmtLoc(from)},{l:'DEST  ',v:fmtLoc(to)},
+    ...(time?[{l:'TIME  ',v:fmtTime(time)}]:[])];
+  for(const row of rows){
+    await sleep(155);
+    const el=document.createElement('div');el.className='tprow';
+    el.innerHTML=`<span class="tpl">${row.l}</span><span style="color:var(--soft)">›</span><span class="tpv"> ${row.v}</span><span class="tpok">✓</span>`;
+    wrap.appendChild(el);sc();
+  }
+}
+function tLottieScan(label){
+  const cl=document.getElementById('clines');
+  const el=document.createElement('div');el.className='tl';
+  el.innerHTML=`<div class="lscan"><div class="lstrack"><div class="lsbeam"></div></div><span class="lstxt">${label||'PARSING'}</span></div>`;
+  cl.appendChild(el);sc();return el;
+}
+function tLottieCheck(){
+  const cl=document.getElementById('clines');
+  const el=document.createElement('div');el.className='tl';
+  el.innerHTML=`<div class="lcheck">
+    <svg class="lchksvg" viewBox="0 0 52 52">
+      <circle class="lcc" cx="26" cy="26" r="22" fill="none" stroke="var(--green)" stroke-width="1.5"/>
+      <path class="lcp" d="M16 27l7 7 13-14" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <span style="font:700 11px/1 var(--mono);letter-spacing:.1em;color:var(--green);text-transform:uppercase">BOOKING CONFIRMED</span>
+  </div>`;
+  cl.appendChild(el);sc();
+}
+function tProgress(){
+  const cl=document.getElementById('clines');
+  const el=document.createElement('div');el.className='tl';
+  el.innerHTML=`<div class="lprog"><div class="lptrack"><div class="lpfill" id="lpf"></div></div><span class="lppct" id="lpp">0%</span></div>`;
+  cl.appendChild(el);sc();
+  let p=0;
+  const iv=setInterval(()=>{
+    p=Math.min(p+Math.random()*9,91);
+    const f=document.getElementById('lpf'),pp=document.getElementById('lpp');
+    if(f)f.style.width=p+'%';if(pp)pp.textContent=Math.round(p)+'%';
+    if(p>=91)clearInterval(iv);
+  },120);
+  return iv;
+}
+function tProgressDone(){
+  const f=document.getElementById('lpf'),pp=document.getElementById('lpp');
+  if(f)f.style.width='100%';if(pp)pp.textContent='100%';
+}
+function sc(){const c=document.getElementById('clines');setTimeout(()=>c.scrollTop=c.scrollHeight,30);}
+function ciEnable(){const e=document.getElementById('ci'),s=document.getElementById('csend');if(e)e.disabled=false;if(s)s.disabled=false;}
+function ciDisable(){const e=document.getElementById('ci'),s=document.getElementById('csend');if(e)e.disabled=true;if(s)s.disabled=true;}
+
+// ── SEND — all 3 answer states handled ──
+async function sendMsg(){
+  const ci=document.getElementById('ci');
+  const text=ci.value.trim();if(!text)return;
+  ciDisable();ci.value='';ci.style.height='';
+
+  // If step overlay is visible, try NL parse first
+  const ov=document.getElementById('ci-step');
+  if(ov&&ov.style.display!=='none'){
+    const p=parseCommute(text);
+    if(p.from&&p.to){
+      // full route typed in chat — collapse overlay, run finishSteps
+      fromStr=p.from;toStr=p.to;if(p.time)depTime=p.time;
+      ov.classList.add('step-exit');
+      await sleep(360);ov.style.display='none';
+      tl('usr',text);vibe(20);
+      showPass();
+      doFlap('hf',cityCode(fromStr));
+      setTimeout(()=>doFlap('ht',cityCode(toStr)),110);
+      if(depTime){document.getElementById('htime').textContent=depTime;document.getElementById('htime').classList.remove('pulse');}
+      else document.getElementById('htime').classList.add('pulse');
+      await sleep(300);
+      const cl2=document.getElementById('clines');
+      const rsel2=document.createElement('div');rsel2.className='tl';
+      rsel2.innerHTML=`<div class="rs-wrap"><span class="rs-from">${fmtLoc(fromStr)}</span><span class="rs-arr">&#8594;</span><span class="rs-to">${fmtLoc(toStr)}</span>${depTime?`<span class="rs-time"> · ${fmtTime(depTime)}</span>`:''}</div>`;
+      cl2.appendChild(rsel2);sc();
+      await sleep(250);
+      await afterBothLocs();ciEnable();return;
+    }
+    if(stepIdx===0&&text.length>2){
+      // partial text on route step — populate the input for review
+      document.getElementById('cs-inp').value=text;
+      document.getElementById('cs-inp').focus();
+      ciEnable();return;
+    }
+  }
+
+  await flyTicket(text);
+  tl('usr',text);vibe(20);
+
+  // State: waiting for time answer
+  if(convoState==='asked_time'){
+    const t=parseTime(text);
+    if(!t){ciEnable();await tw("Didn't catch that — try 9am, 8:30, or 21:00",100);return;}
+    depTime=t;convoState='ready';
+    document.getElementById('htime').textContent=t;doFlap('htime',t);
+    await tw(`${fmtTime(t)} — confirmed.`,200);
+    await sleep(200);showFindBtn();
+    ciEnable();return;
+  }
+
+  // State: waiting for origin answer
+  if(convoState==='asked_from'){
+    fromStr=text.toLowerCase().trim();
+    doFlap('hf',cityCode(fromStr));
+    if(!toStr){
+      convoState='asked_to';
+      await tw(`From ${fmtLoc(fromStr)} — where are you headed?`,200);
+    } else {
+      await afterBothLocs();
+    }
+    ciEnable();return;
+  }
+
+  // State: waiting for destination answer
+  if(convoState==='asked_to'){
+    toStr=text.toLowerCase().trim();
+    showPass();
+    doFlap('hf',cityCode(fromStr));
+    setTimeout(()=>doFlap('ht',cityCode(toStr)),110);
+    document.getElementById('htime').classList.add('pulse');
+    const se=tLottieScan('PARSING');await sleep(700);se.remove();
+    await tParseBlock(fromStr,toStr,depTime);
+    await afterBothLocs();
+    ciEnable();return;
+  }
+
+  await processInput(text);
+}
+
+async function processInput(text){
+  const p=parseCommute(text);
+  if(p.from)fromStr=p.from;if(p.to)toStr=p.to;if(p.time)depTime=p.time;
+
+  if(!fromStr){
+    convoState='asked_from';
+    await tw('Where are you starting from?',200);
+    ciEnable();return;
+  }
+  if(!toStr){
+    convoState='asked_to';
+    await tw(`From ${fmtLoc(fromStr)} — where are you headed?`,200);
+    ciEnable();return;
+  }
+
+  showPass();
+  doFlap('hf',cityCode(fromStr));
+  setTimeout(()=>doFlap('ht',cityCode(toStr)),110);
+  document.getElementById('htime').classList.add('pulse');
+
+  const se=tLottieScan('PARSING');await sleep(900);se.remove();
+  await tParseBlock(fromStr,toStr,depTime);
+
+  await afterBothLocs();
+}
+
+async function afterBothLocs(){
+  if(!depTime){
+    convoState='asked_time';
+    await tw('What time do you leave?',300);
+  } else {
+    document.getElementById('htime').textContent=depTime;
+    document.getElementById('htime').classList.remove('pulse');
+    convoState='ready';await sleep(300);showFindBtn();
+  }
+  ciEnable();
+}
+
+function showPass(){
+  document.getElementById('tempty').style.opacity='0';
+  setTimeout(()=>document.getElementById('hpo').classList.add('show'),200);
+}
+
+function showFindBtn(){
+  // no-op — finishSteps() now directly unlocks S2 and shows the button
+  vibe(25);
+}
+
+// ── SEARCH ──
+const SCAN_POOL=[
+  'Priya K.','Amit R.','Sanjay M.','Deepa V.','Rahul S.','Anjali T.',
+  'Kiran B.','Naveen P.','Swetha G.','Ravi C.','Meena L.','Arjun D.',
+  'Pooja N.','Suresh H.','Divya M.','Arun K.','Lakshmi R.','Vikram S.',
+  'Sneha P.','Gopal T.','Nandini K.','Prasad V.','Harini J.','Rohan M.',
+  'Sai Kumar','Venkat R.','Madhavi S.','Charan K.',
+];
+let _scanIv=null,_countIv=null;
+
+function startSlot(){
+  const track=document.getElementById('so-track');
+  track.innerHTML='';
+  // pre-fill 3 rows
+  for(let i=0;i<3;i++){
+    const d=document.createElement('div');
+    d.className='so-name'+(i===1?' live':'');
+    d.textContent=(SCAN_POOL[Math.floor(Math.random()*SCAN_POOL.length)]).toUpperCase();
+    track.appendChild(d);
+  }
+  let speed=80,nameIdx=0;
+  function tick(){
+    const rows=[...track.children];
+    rows.forEach(r=>r.className='so-name');
+    // add new at top
+    const fresh=document.createElement('div');
+    fresh.className='so-name live';
+    fresh.textContent=(SCAN_POOL[nameIdx%SCAN_POOL.length]).toUpperCase();
+    track.insertBefore(fresh,track.firstChild);
+    nameIdx++;
+    // cap at 4 visible
+    while(track.children.length>4)track.removeChild(track.lastChild);
+    _scanIv=setTimeout(tick,speed);
+  }
+  _scanIv=setTimeout(tick,speed);
+  // slow down after 1.8s
+  setTimeout(()=>{speed=180;},1800);
+  setTimeout(()=>{speed=320;},2200);
+}
+
+function stopSlot(){clearTimeout(_scanIv);_scanIv=null;}
+
+async function startSearch(){
+  if(!fromStr||!toStr)return;
+  document.getElementById('s2-find-btn').style.display='none';
+  vibe([0,25,20,55]);ciDisable();
+  const isr=role==='taker';
+  const ov=document.getElementById('scan-ov');
+  ov.classList.remove('role-taker','role-giver');
+  ov.classList.add(isr?'role-taker':'role-giver');
+  // set route strip
+  document.getElementById('so-from').textContent=fmtLoc(fromStr).toUpperCase();
+  document.getElementById('so-to').textContent=fmtLoc(toStr).toUpperCase();
+  document.getElementById('so-time').textContent=depTime?fmtTime(depTime):'';
+  // count down
+  const isr2=role==='taker';
+  document.querySelector('.so-count').innerHTML=(isr2?'SCANNING ':'MATCHING ')+'<em id="so-count">1,247</em>'+(isr2?' RIDERS NEARBY':' RIDERS TO YOUR ROUTE');
+  let cnt=1247;
+  document.getElementById('so-count').textContent=cnt.toLocaleString('en-IN');
+  _countIv=setInterval(()=>{
+    cnt=Math.max(cnt-Math.floor(Math.random()*23+8),2);
+    document.getElementById('so-count').textContent=cnt.toLocaleString('en-IN');
+    if(cnt<=2)clearInterval(_countIv);
+  },120);
+  // progress bar
+  const fill=document.getElementById('scan-fill');fill.style.width='0%';
+  let p=0;
+  const piv=setInterval(()=>{p=Math.min(p+Math.random()*6,88);fill.style.width=p+'%';if(p>=88)clearInterval(piv);},160);
+  ov.classList.add('on');
+  startSlot();
+  let apiM=[];
+  try{
+    const res=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name:uname,phone:'9876543210',role,from:fromStr,to:toStr,
+        days:['weekdays'],time:depTime||'08:45',anonymousId:'demo_'+Date.now()})});
+    const d=await res.json();apiM=d.matches||[];
+  }catch(e){}
+  await sleep(2800);
+  stopSlot();clearInterval(piv);clearInterval(_countIv);
+  document.getElementById('so-count').textContent='2';
+  fill.style.width='100%';
+  await sleep(340);
+  const fb=[{name:'Priya K.',from:fromStr,to:toStr,time:depTime||'08:45'},
+    {name:'Sai Kumar',from:fromStr,to:toStr,time:'08:30'},
+    {name:'Sanjay R.',from:fromStr,to:toStr,time:'09:00'}];
+  lastMatches=apiM.length?apiM:fb;
+  await showResults(lastMatches);
+}
+
+let _autoMatch=null;
+async function showResults(matches){
+  const isr=role==='taker';
+  const cols=['#2E6AFF','#F07020','#18B36A','#9B59B6'];
+  document.getElementById('scan-ov').classList.remove('on');
+  await sleep(200);
+  document.getElementById('htime').classList.remove('pulse');
+  document.getElementById('htime').textContent=depTime||'08:45';
+  vibe([10,80,30,100,20,80]);
+  // pick best match (first)
+  const m=matches[0]||{name:'Priya K.',time:depTime||'08:45'};
+  _autoMatch=m;
+  const col=cols[0];
+  const mov=document.getElementById('match-ov');
+  mov.classList.remove('role-taker','role-giver');
+  mov.classList.add(isr?'role-taker':'role-giver');
+  document.getElementById('mo-av').style.background=col;
+  document.getElementById('mo-av').textContent=(m.name||'?')[0].toUpperCase();
+  document.getElementById('mo-name').textContent=(m.name||'Commuter').toUpperCase();
+  document.getElementById('mo-time').textContent=m.time||depTime||'08:45';
+  document.querySelector('.mo-eyebrow').textContent=isr?'MATCHED · YOUR ROUTE':'RIDER MATCHED · YOUR SEAT';
+  document.querySelector('#mo-confirm span:first-child').textContent=isr?'CONFIRM RIDE':'ACCEPT RIDER';
+  const dlLbl=document.querySelector('.mo-daily-lbl');
+  if(dlLbl)dlLbl.innerHTML=isr?'Search daily at this time?<span>WE\'LL NOTIFY YOU EVERY MORNING</span>':'Offer your seat daily at this time?<span>WE\'LL MATCH YOUR SEAT EVERY MORNING</span>';
+  mov.classList.add('on');
+  setTimeout(()=>{
+    document.getElementById('mo-card').classList.add('show');
+    document.getElementById('mo-confirm').classList.add('show');
+    document.getElementById('mo-daily').classList.add('show');
+  },120);
+  ciEnable();
+}
+
+function toggleDaily(el){el.classList.toggle('on');vibe(20);}
+
+// ── BOOK ──
+async function bookRide(){
+  const m=_autoMatch||{name:'Priya K.',time:depTime||'08:45'};
+  vibe([15,100,30,120,20,80,10,60]);
+  document.getElementById('mo-confirm').style.opacity='0.4';
+  document.getElementById('mo-confirm').style.pointerEvents='none';
+  await sleep(400);
+  document.getElementById('match-ov').classList.remove('on');
+  await sleep(300);
+  showPass();await runPrintAnim(false);
+  document.getElementById('hchip').className='pchip m';
+  document.getElementById('hchip').textContent='MATCHED ✓';
+  document.getElementById('htime').textContent=m.time||depTime||'08:45';
+  await sleep(200);
+  document.getElementById('hstamp').className='pstamp slap';vibe(20);
+  animateBC();
+  setTimeout(()=>{const n=Date.now().toString().slice(-12);
+    document.getElementById('hbcn').textContent=n.slice(0,4)+' '+n.slice(4,8)+' '+n.slice(8,12);},260);
+  // show driver card + unlock commute pool
+  setTimeout(()=>{
+    const s2=document.getElementById('s2');
+    s2.classList.remove('s2-locked');s2.classList.add('s2-ready');
+    const mn=(m.name||'Priya K.').toUpperCase();
+    const mt=fmtTime(m.time||depTime||'08:45');
+    const fr=fromStr?fmtLoc(fromStr).toUpperCase():'KONDAPUR';
+    const to=toStr?fmtLoc(toStr).toUpperCase():'HITEC CITY';
+    // hide ← GATE after booking (CANCEL RIDE on card is the escape)
+    const hbk=document.querySelector('#s2 .h-back');if(hbk)hbk.style.display='none';
+    // fill driver card
+    const isr3=role==='taker';
+    document.getElementById('dc-av').textContent=mn[0];
+    document.getElementById('dc-name').textContent=mn;
+    const dcRoleLbl=document.getElementById('dc-role-lbl');
+    if(dcRoleLbl)dcRoleLbl.textContent=isr3?'YOUR DRIVER':'YOUR RIDER';
+    document.getElementById('dc-status-lbl').textContent=isr3?'EN ROUTE':'CONFIRMED';
+    document.getElementById('dc-dep').textContent=(isr3?'DEPARTS ':'PICKUP ')+mt;
+    document.getElementById('dc-route').textContent=fr+' → '+to;
+    const dc=document.getElementById('driver-card');
+    dc.style.display='flex';
+    const dcCancelBtn=document.getElementById('dc-cancel-btn');
+    if(dcCancelBtn)dcCancelBtn.textContent=isr3?'CANCEL RIDE':'CANCEL SEAT';
+    // ETA countdown (only for rider — driver sees static CONFIRMED)
+    if(isr3){
+      let eta=4;const etaEl=document.getElementById('dc-eta');
+      const iv=setInterval(()=>{eta=Math.max(0,eta-1);
+        document.getElementById('dc-status-lbl').textContent=eta>0?'EN ROUTE':'ARRIVED';
+        etaEl.textContent=eta>0?eta+' MIN AWAY':'✓';
+        if(eta<=0)clearInterval(iv);
+      },12000);
+    } else {
+      document.getElementById('dc-eta').textContent='SEAT LOCKED';
+    }
+    // update pool
+    document.getElementById('s2-rp-cards').innerHTML=
+      `<div class="rp-card rp-matched"><div class="rp-av">${mn[0]}</div><div class="rp-body"><div class="rp-n">${mn}</div><div class="rp-dep">MATCHED · ${isr3?'YOUR DRIVER':'YOUR RIDER'}</div></div><div class="rp-t">${mt}</div></div>`+
+      `<div class="rp-card"><div class="rp-av">S</div><div class="rp-body"><div class="rp-n">SAI KUMAR</div><div class="rp-dep">NEARBY</div></div><div class="rp-t">08:30</div></div>`+
+      `<div class="rp-card"><div class="rp-av">V</div><div class="rp-body"><div class="rp-n">VENKAT R.</div><div class="rp-dep">NEARBY</div></div><div class="rp-t">09:00</div></div>`;
+    document.getElementById('s2-riders-lbl').textContent='YOUR COMMUTE POOL';
+  },900);
+}
+function cancelRide(){vibe(20);goBack();}
+
+// ── PRINT ANIMATION — 1.5px scan line, no glow ──
+async function runPrintAnim(doStamp){
+  return new Promise(res=>{
+    const face=document.getElementById('hface');
+    const line=document.getElementById('scanline');
+    const items=face.querySelectorAll('.pi');
+    items.forEach(el=>el.classList.remove('pr'));
+    line.style.display='block';line.style.top='0';
+    const fH=face.offsetHeight;let y=0;const spd=fH/52;
+    function step(){
+      y=Math.min(y+spd,fH);line.style.top=y+'px';
+      items.forEach(el=>{
+        if(y>el.offsetTop+6&&!el.classList.contains('pr')){el.classList.add('pr');
+          if(el.id==='pifrom')doFlap('hf',fromStr?cityCode(fromStr):'???');
+          if(el.id==='pito')setTimeout(()=>doFlap('ht',toStr?cityCode(toStr):'???'),90);}
+      });
+      if(y<fH)requestAnimationFrame(step);
+      else{line.style.display='none';if(doStamp){animateBC();setTimeout(res,300);}else res();}
+    }
+    requestAnimationFrame(step);
+  });
+}
+
+// ── FLYING RECEIPT: text strip flies from input → boarding pass tray ──
+function flyTicket(text){
+  return new Promise(res=>{
+    const app=document.getElementById('app');
+    const ci=document.getElementById('ci');
+    const tray=document.getElementById('ptray');
+    const ar=app.getBoundingClientRect();
+    const cr=ci.getBoundingClientRect();
+    const tr=tray.getBoundingClientRect();
+    const sx=cr.left-ar.left,sy=cr.top-ar.top;
+    const ex=tr.left-ar.left+tr.width*.1,ey=tr.top-ar.top+tr.height*.35;
+    const dy=ey-sy,dx=ex-sx;
+    const strip=document.createElement('div');strip.className='pstrip';
+    strip.textContent=text.length>60?text.slice(0,60)+'…':text;
+    strip.style.cssText=`left:${sx}px;top:${sy}px;width:${cr.width}px`;
+    document.getElementById('ftl').appendChild(strip);
+    const a=strip.animate([
+      {transform:'translate(0,0) rotate(0deg) scale(1,1)',opacity:1},
+      {transform:`translate(${dx*.22}px,${dy*.28}px) rotate(-0.8deg) scale(1.04,.97)`,opacity:1,offset:.3},
+      {transform:`translate(${dx*.6}px,${dy*.62}px) rotate(.5deg) scale(.98,1.03)`,opacity:1,offset:.65},
+      {transform:`translate(${dx}px,${dy}px) rotate(0deg) scale(1.08,.72)`,opacity:0}
+    ],{duration:620,easing:'cubic-bezier(0.32,0.72,0,1)',fill:'forwards'});
+    a.addEventListener('finish',()=>{strip.remove();res();});
+  });
+}
+
+renderBC();
+
+// Video wave bg — pause on nav away, resume on back
+(function(){
+  const vid=document.getElementById('wavevideo');
+  if(!vid)return;
+  const _pick=window.pickRole;
+  window.pickRole=function(r){vid.pause();_pick(r);};
+})();
+
+// ── ANDROID BACK GESTURE ──
+(function(){
+  const EDGE=22,THRESHOLD=72;
+  let _t=null,_pill=null;
+
+  function makePill(edge){
+    const el=document.createElement('div');
+    el.className=`bg-pill ${edge}`;
+    el.innerHTML=`<span class="bg-arr">‹</span>`;
+    document.body.appendChild(el);
+    return el;
+  }
+  function cleanPill(){
+    _t=null;
+    if(_pill){_pill.remove();_pill=null;}
+  }
+
+  document.addEventListener('touchstart',e=>{
+    if(curSlide===0)return; // nothing to go back to on S0
+    // block swipe gesture when any overlay is open — use hardware back button instead
+    const _ov=document.getElementById('ci-step');if(_ov&&_ov.style.display!=='none')return;
+    const _ov2=document.getElementById('scan-ov');if(_ov2&&_ov2.classList.contains('on'))return;
+    const _ov3=document.getElementById('match-ov');if(_ov3&&_ov3.classList.contains('on'))return;
+    const t=e.touches[0];
+    const W=window.innerWidth;
+    const isLeft=t.clientX<=EDGE;
+    const isRight=t.clientX>=W-EDGE;
+    if(!isLeft&&!isRight)return;
+    _t={sx:t.clientX,sy:t.clientY,edge:isLeft?'left':'right',ts:Date.now()};
+    _pill=makePill(_t.edge);
+  },{passive:true});
+
+  document.addEventListener('touchmove',e=>{
+    if(!_t||!_pill)return;
+    const t=e.touches[0];
+    const dx=t.clientX-_t.sx;
+    const pulling=(_t.edge==='left'&&dx>0)||(_t.edge==='right'&&dx<0);
+    if(!pulling){cleanPill();return;}
+    const dist=Math.min(Math.abs(dx),THRESHOLD*1.3);
+    const progress=dist/THRESHOLD;
+    const tx=(_t.edge==='left'?1:-1)*dist*0.65;
+    _pill.style.transform=`translateY(-50%) translateX(${tx}px)`;
+    _pill.style.opacity=Math.min(progress,1);
+    const sc=0.72+Math.min(progress,1)*0.38;
+    _pill.querySelector('.bg-arr').style.transform=`scale(${sc})${_t.edge==='right'?' scaleX(-1)':''}`;
+  },{passive:true});
+
+  document.addEventListener('touchend',e=>{
+    if(!_t)return;
+    const t=e.changedTouches[0];
+    const dx=Math.abs(t.clientX-_t.sx);
+    // require gesture held for at least 80ms — prevents button-tap misfire
+    const held=Date.now()-(_t.ts||0)>=80;
+    if(dx>=THRESHOLD&&held){
+      vibe(25);
+      if(curSlide===2){
+        const ov=document.getElementById('ci-step');if(ov)ov.style.display='none';
+        const ov2=document.getElementById('scan-ov');if(ov2)ov2.classList.remove('on');
+        const ov3=document.getElementById('match-ov');if(ov3)ov3.classList.remove('on');
+        goTo(1);enterOnboard(role,true);
+      } else if(curSlide===1){
+        const vid=document.getElementById('wavevideo');if(vid)vid.play().catch(()=>{});
+        goTo(0);
+        document.getElementById('s1').classList.remove('ci-enter');
+      }
+    }
+    cleanPill();
+  },{passive:true});
+})();
+
+// ── TRACKPAD TWO-FINGER SWIPE BACK ──
+(function(){
+  let acc=0,locked=false,pill=null,resetTimer=null;
+  const THRESH=110;
+
+  function navBack(){
+    locked=true;acc=0;
+    if(pill){pill.remove();pill=null;}
+    vibe(25);
+    if(curSlide===2){
+      const ov=document.getElementById('ci-step');if(ov)ov.style.display='none';
+      const ov2=document.getElementById('scan-ov');if(ov2)ov2.classList.remove('on');
+      const ov3=document.getElementById('match-ov');if(ov3)ov3.classList.remove('on');
+      goTo(1);enterOnboard(role,true);
+    } else if(curSlide===1){
+      const vid=document.getElementById('wavevideo');if(vid)vid.play().catch(()=>{});
+      goTo(0);
+      document.getElementById('s1').classList.remove('ci-enter');
+    }
+    setTimeout(()=>{locked=false;},900);
+  }
+
+  document.addEventListener('wheel',e=>{
+    if(locked||curSlide===0)return;
+    // ignore scroll-dominant events (drum picker vertical scroll, etc.)
+    if(Math.abs(e.deltaX)<Math.abs(e.deltaY)*0.55)return;
+    // rightward swipe = negative deltaX = go back
+    if(e.deltaX>=0)return;
+    acc+=e.deltaX;
+
+    clearTimeout(resetTimer);
+    resetTimer=setTimeout(()=>{
+      acc=0;
+      if(pill){pill.remove();pill=null;}
+    },320);
+
+    // live pill indicator
+    const progress=Math.min(Math.abs(acc)/THRESH,1);
+    if(!pill){
+      pill=document.createElement('div');
+      pill.className='bg-pill left';
+      pill.innerHTML='<span class="bg-arr">‹</span>';
+      document.body.appendChild(pill);
+    }
+    pill.style.transform=`translateY(-50%) translateX(${progress*44}px)`;
+    pill.style.opacity=Math.min(progress*1.6,1);
+    pill.querySelector('.bg-arr').style.transform=`scale(${0.7+progress*0.42})`;
+
+    if(acc<-THRESH)navBack();
+  },{passive:true});
+})();
+
+
+</script>

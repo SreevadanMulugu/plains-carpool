@@ -1,91 +1,968 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-<title>Plains Carpool</title>
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;900&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet" />
-<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;900&family=Barlow:wght@400;500;600&display=swap" />
-<link rel="stylesheet" href="style.css" />
-<link rel="manifest" href="/manifest.json" />
-<meta name="theme-color" content="#0E0E0C" media="(prefers-color-scheme: dark)" />
-<meta name="theme-color" content="#EDEBE5" />
-<meta name="mobile-web-app-capable" content="yes" />
-<meta name="apple-mobile-web-app-capable" content="yes" />
-<meta name="apple-mobile-web-app-status-bar-style" content="default" />
-<meta name="apple-mobile-web-app-title" content="Plains" />
-</head>
-<body>
+<title>Depart — Colleague Carpool</title>
+<script type="text/javascript">
+(function(c,l,a,r,i,t,y){c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y)})(window,document,"clarity","script","CLARITY_PROJECT_ID");
+</script>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
-<header id="app-header">
-  <div class="header-inner">
-    <div class="wordmark">
-      <svg width="22" height="14" viewBox="0 0 22 14" fill="none" aria-hidden="true">
-        <rect x="5"  y="0"   width="12" height="2.5" rx="1.25" fill="currentColor" opacity="0.3"/>
-        <rect x="2"  y="5.5" width="18" height="2.5" rx="1.25" fill="currentColor" opacity="0.6"/>
-        <rect x="0"  y="11"  width="22" height="2.5" rx="1.25" fill="currentColor"/>
-      </svg>
-      <span>Plains</span>
-    </div>
-    <div class="header-right">
-      <span id="ist-clock" aria-label="Current IST time"></span>
-      <button id="theme-toggle" class="icon-btn" aria-label="Toggle theme">
-        <svg class="icon-sun" width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-          <circle cx="9" cy="9" r="3.5" stroke="currentColor" stroke-width="1.6"/>
-          <path d="M9 1v2M9 15v2M1 9h2M15 9h2M3.22 3.22l1.41 1.41M13.36 13.36l1.41 1.41M3.22 14.78l1.41-1.41M13.36 4.64l1.41-1.41" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-        </svg>
-        <svg class="icon-moon" width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true" style="display:none">
-          <path d="M15 10.5A7 7 0 0 1 7.5 3a7 7 0 1 0 7.5 7.5z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-        </svg>
+:root {
+  --black:  #000;
+  --amber:  #F07020;
+  --cream:  #F3EFE3;
+  --ink:    #EEF0FA;
+  --mid:    #8892A8;
+  --chocolate: #1A1108;
+  --green:  #18B36A;
+  --blue:   #2E6AFF;
+}
+
+html { scroll-behavior: smooth; }
+
+body {
+  background: var(--black);
+  color: var(--ink);
+  font-family: 'Helvetica Neue', Arial, sans-serif;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── NAV ── */
+nav {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 200;
+  padding: 16px clamp(24px,5vw,72px);
+  display: flex; align-items: center; justify-content: space-between;
+  transition: background .3s;
+}
+nav.scrolled { background: rgba(0,0,0,0.92); backdrop-filter: blur(20px); border-bottom: 1px solid rgba(240,112,32,0.08); }
+.nav-logo { display: flex; align-items: center; gap: 9px; text-decoration: none; }
+.nav-d { width: 28px; height: 28px; background: var(--amber); border-radius: 6px; display: flex; align-items: center; justify-content: center; font-family: Impact,Arial,sans-serif; font-size: 18px; color: #000; }
+.nav-word { font-family: Impact,Arial,sans-serif; font-size: 16px; letter-spacing: .14em; color: var(--amber); }
+.nav-cta { background: var(--amber); color: #000; padding: 8px 18px; border-radius: 8px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; text-decoration: none; transition: background .15s; }
+.nav-cta:hover { background: #FF8534; }
+
+/* ── SHARED REVEAL ── */
+.r { opacity: 0; transform: translateY(40px); transition: opacity .7s cubic-bezier(.22,1,.36,1), transform .7s cubic-bezier(.22,1,.36,1); }
+.r.in { opacity: 1; transform: none; }
+.d1 { transition-delay: .08s; } .d2 { transition-delay: .16s; } .d3 { transition-delay: .24s; } .d4 { transition-delay: .32s; }
+
+/* ── HERO ── */
+.hero {
+  min-height: 100vh; padding: 120px clamp(24px,5vw,72px) 80px;
+  display: grid; grid-template-columns: 1fr auto;
+  gap: 40px; align-items: center; position: relative; overflow: hidden;
+}
+@media (max-width: 800px) { .hero { grid-template-columns: 1fr; } }
+
+.hero-bg {
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse 80% 60% at 60% 40%, rgba(240,112,32,0.05) 0%, transparent 65%);
+}
+.hero-grid {
+  position: absolute; inset: 0; pointer-events: none;
+  background-image: linear-gradient(rgba(240,112,32,0.035) 1px, transparent 1px), linear-gradient(90deg, rgba(240,112,32,0.035) 1px, transparent 1px);
+  background-size: 56px 56px;
+}
+
+.hero-copy { position: relative; z-index: 2; }
+.hero-eyebrow {
+  display: inline-flex; align-items: center; gap: 10px;
+  font-size: 10px; font-weight: 700; letter-spacing: .28em; text-transform: uppercase; color: var(--amber);
+  margin-bottom: 22px;
+  opacity: 0; animation: fadeUp .8s cubic-bezier(.22,1,.36,1) .2s forwards;
+}
+.hero-eyebrow::before { content:''; width: 28px; height: 1px; background: var(--amber); }
+
+@keyframes fadeUp { from { opacity:0; transform:translateY(20px); } to { opacity:1; transform:none; } }
+
+.hero-h1 {
+  font-family: Impact,'Arial Narrow',Arial,sans-serif;
+  font-size: clamp(64px,13vw,160px); line-height: .9; letter-spacing: -.02em; color: var(--cream);
+  max-width: 820px;
+  opacity: 0; animation: fadeUp .9s cubic-bezier(.22,1,.36,1) .34s forwards;
+}
+.hero-h1 em { color: var(--amber); font-style: normal; }
+
+.hero-sub {
+  margin-top: 24px; font-size: clamp(14px,1.8vw,18px); color: var(--mid); max-width: 460px; line-height: 1.65;
+  opacity: 0; animation: fadeUp .9s cubic-bezier(.22,1,.36,1) .48s forwards;
+}
+
+.hero-actions {
+  margin-top: 40px; display: flex; gap: 14px; flex-wrap: wrap; align-items: center;
+  opacity: 0; animation: fadeUp .9s cubic-bezier(.22,1,.36,1) .6s forwards;
+}
+.btn-a {
+  display: inline-flex; align-items: center; gap: 7px;
+  background: var(--amber); color: #000; padding: 13px 26px; border-radius: 9px;
+  font-family: Impact,Arial,sans-serif; font-size: 14px; letter-spacing: .1em; text-transform: uppercase;
+  text-decoration: none; transition: background .15s, transform .1s;
+}
+.btn-a:hover { background: #FF8534; transform: scale(1.02); }
+.btn-g {
+  display: inline-flex; align-items: center; gap: 7px;
+  border: 1px solid rgba(255,255,255,0.12); color: var(--mid); padding: 13px 22px; border-radius: 9px;
+  font-size: 13px; text-decoration: none; transition: border-color .15s, color .15s;
+}
+.btn-g:hover { border-color: var(--amber); color: var(--amber); }
+.btn-share {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: none; border: 1px solid rgba(240,112,32,0.3); color: var(--amber);
+  padding: 13px 20px; border-radius: 9px; font-size: 13px; cursor: pointer;
+  transition: border-color .15s, background .15s; font-family: inherit;
+}
+.btn-share:hover { border-color: var(--amber); background: rgba(240,112,32,0.07); }
+
+.live-badge {
+  display: inline-flex; align-items: center; gap: 8px;
+  margin-top: 36px; font-size: 10px; color: rgba(255,255,255,0.22); letter-spacing: .06em;
+  opacity: 0; animation: fadeUp .9s cubic-bezier(.22,1,.36,1) .74s forwards;
+}
+.live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); animation: puls 1.8s ease-out infinite; }
+@keyframes puls { 0%{box-shadow:0 0 0 0 rgba(24,179,106,0.5)} 70%{box-shadow:0 0 0 8px rgba(24,179,106,0)} 100%{box-shadow:0 0 0 0 rgba(24,179,106,0)} }
+
+/* floating pass */
+.hero-pass {
+  position: relative; z-index: 2;
+  width: clamp(240px,30vw,310px); flex-shrink: 0;
+  border-radius: 16px; overflow: hidden;
+  box-shadow: 0 40px 100px rgba(0,0,0,0.7), 0 0 0 1px rgba(240,112,32,0.18);
+  transform: rotate(3deg);
+  opacity: 0; animation: passIn 1.1s cubic-bezier(.22,1,.36,1) .9s forwards;
+}
+@keyframes passIn { from{opacity:0;transform:rotate(3deg) scale(.93) translateY(20px)} to{opacity:1;transform:rotate(3deg) scale(1) translateY(0)} }
+@media (max-width: 800px) { .hero-pass { display: none; } }
+
+.bc { display: flex; gap: 2px; height: 22px; align-items: stretch; width: 130px; }
+
+/* ── STORY SECTIONS ── */
+.story-step {
+  min-height: 80vh;
+  display: grid; grid-template-columns: 1fr 1fr;
+  align-items: center;
+  padding: clamp(72px,8vw,120px) clamp(24px,5vw,72px);
+  gap: clamp(40px,6vw,100px);
+  position: relative;
+  border-top: 1px solid rgba(255,255,255,0.05);
+}
+@media (max-width: 720px) { .story-step { grid-template-columns: 1fr; min-height: auto; padding: 56px 24px; } }
+.story-step.flip { direction: rtl; }
+.story-step.flip > * { direction: ltr; }
+
+.ss-num {
+  font-family: Impact,Arial,sans-serif;
+  font-size: clamp(80px,14vw,160px); line-height: 1; letter-spacing: -.02em;
+  color: rgba(240,112,32,0.06);
+  position: absolute; top: clamp(40px,6vw,80px); left: clamp(24px,5vw,72px);
+  user-select: none; pointer-events: none;
+}
+.story-step.flip .ss-num { left: auto; right: clamp(24px,5vw,72px); }
+.ss-eyebrow {
+  font-size: 9px; font-weight: 700; letter-spacing: .26em;
+  text-transform: uppercase; color: var(--amber); margin-bottom: 16px;
+  display: flex; align-items: center; gap: 10px;
+}
+.ss-eyebrow::before { content:''; width: 22px; height: 1px; background: var(--amber); }
+.ss-h {
+  font-family: Impact,'Arial Narrow',Arial,sans-serif;
+  font-size: clamp(36px,5.5vw,62px); line-height: .95; letter-spacing: -.01em; color: var(--cream);
+  margin-bottom: 18px; text-wrap: balance;
+}
+.ss-body { font-size: clamp(13px,1.5vw,16px); color: var(--mid); line-height: 1.7; max-width: 400px; }
+
+/* ── VISUAL PANELS — boarding pass language ── */
+.ss-vis {
+  border-radius: 20px; overflow: hidden;
+  min-height: 360px; position: relative;
+  display: flex; flex-direction: column;
+}
+
+/* ────────────────────────────────────────────
+   PANEL 1 — Parse field assembly
+   ──────────────────────────────────────────── */
+.vis-parse {
+  background: #0C0C0C;
+  border: 1px solid rgba(240,112,32,0.10);
+  flex: 1; padding: 32px 28px; display: flex; flex-direction: column; gap: 0;
+}
+.vp-ghost-input {
+  font-size: 10px; letter-spacing: .04em; color: rgba(255,255,255,0.14);
+  line-height: 1.6; margin-bottom: 28px; font-style: italic;
+}
+.vp-divider {
+  height: 1px; background: rgba(240,112,32,0.12); margin: 0 0 0;
+}
+.vp-field {
+  display: flex; align-items: stretch;
+  border-bottom: 1px solid rgba(255,255,255,0.05);
+}
+.vp-field:last-child { border-bottom: none; }
+.vp-field-label {
+  width: 90px; flex-shrink: 0; padding: 18px 14px 18px 0;
+  font-size: 7px; font-weight: 800; letter-spacing: .22em; text-transform: uppercase;
+  color: rgba(240,112,32,0.55);
+  display: flex; align-items: center;
+}
+.vp-field-value {
+  flex: 1; padding: 14px 0;
+  font-family: Impact,'Arial Narrow',Arial,sans-serif;
+  font-size: clamp(22px,3.2vw,30px); letter-spacing: -.01em; line-height: 1.05;
+  color: var(--cream);
+  display: flex; align-items: center;
+}
+.vp-field-value.accent { color: var(--amber); }
+.vp-field-value.green  { color: var(--green); }
+.vp-bottom-band {
+  background: var(--chocolate); margin: 0 -28px -32px; padding: 14px 28px;
+  display: flex; align-items: center; justify-content: space-between; margin-top: 24px;
+}
+.vp-bottom-label { font-size: 7px; font-weight: 800; letter-spacing: .2em; text-transform: uppercase; color: #C8A060; }
+.vp-bottom-bc { display: flex; gap: 2px; height: 18px; align-items: stretch; width: 110px; }
+
+/* ────────────────────────────────────────────
+   PANEL 2 — Route codes + metrics
+   ──────────────────────────────────────────── */
+.vis-route-codes {
+  background: #080808;
+  border: 1px solid rgba(255,255,255,0.05);
+  flex: 1; display: flex; flex-direction: column;
+}
+.vrc-top {
+  flex: 1; display: flex; align-items: center; justify-content: space-between;
+  padding: 36px 32px;
+  position: relative;
+}
+.vrc-code {
+  font-family: Impact,'Arial Narrow',Arial,sans-serif;
+  font-size: clamp(52px,9vw,88px); line-height: 1; letter-spacing: -.02em;
+}
+.vrc-code-sub {
+  font-size: 8px; font-weight: 700; letter-spacing: .2em; text-transform: uppercase;
+  margin-top: 6px;
+}
+.vrc-connector {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 5px;
+}
+.vrc-arrow {
+  font-family: Impact,Arial,sans-serif; font-size: 24px; color: rgba(255,255,255,0.12);
+}
+.vrc-gap-label {
+  font-size: 7px; font-weight: 800; letter-spacing: .18em; text-transform: uppercase;
+  color: rgba(255,255,255,0.2);
+}
+.vrc-gap-val {
+  font-family: Impact,Arial,sans-serif; font-size: 20px; letter-spacing: -.01em;
+  color: var(--amber);
+}
+.vrc-metrics {
+  display: flex; border-top: 1px solid rgba(255,255,255,0.05);
+}
+.vrc-metric {
+  flex: 1; padding: 20px 20px;
+  border-right: 1px solid rgba(255,255,255,0.05);
+}
+.vrc-metric:last-child { border-right: none; }
+.vrc-ml { font-size: 7px; font-weight: 800; letter-spacing: .18em; text-transform: uppercase; color: rgba(255,255,255,0.2); margin-bottom: 6px; }
+.vrc-mv { font-family: Impact,'Arial Narrow',Arial,sans-serif; font-size: clamp(20px,3vw,28px); letter-spacing: -.01em; }
+.vrc-ms { font-size: 9px; color: var(--mid); margin-top: 3px; }
+
+/* ────────────────────────────────────────────
+   PANEL 3 — Full boarding pass
+   ──────────────────────────────────────────── */
+.vis-pass-full {
+  background: #0A0A0A;
+  border: 1px solid rgba(255,255,255,0.05);
+  flex: 1; display: flex; align-items: center; justify-content: center;
+  padding: 36px 24px;
+}
+.full-pass {
+  width: 100%; max-width: 320px;
+  border-radius: 14px; overflow: hidden;
+  box-shadow: 0 24px 72px rgba(0,0,0,0.7), 0 0 0 1px rgba(240,112,32,0.15);
+  transform: rotate(-1.5deg);
+}
+.fp-band { background: var(--amber); padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; }
+.fp-band-l { font-family: Impact,Arial,sans-serif; font-size: 11px; letter-spacing: 2.5px; color: #000; text-transform: uppercase; }
+.fp-band-r { font-size: 7px; font-weight: 700; letter-spacing: 1.2px; color: rgba(0,0,0,0.45); text-transform: uppercase; }
+.fp-face { background: var(--cream); padding: 18px 18px 14px; }
+.fp-codes-row { display: flex; align-items: flex-end; margin-bottom: 14px; }
+.fp-code { flex: 1; }
+.fp-code-big { font-family: Impact,'Arial Narrow',Arial,sans-serif; font-size: 52px; line-height: 1; letter-spacing: -2px; color: #13110D; }
+.fp-code-city { font-size: 7px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: rgba(19,17,13,0.4); margin-top: 3px; }
+.fp-code-right { text-align: right; }
+.fp-sep-col { padding: 0 8px 14px; }
+.fp-sep-line { width: 18px; height: 1px; background: rgba(19,17,13,0.25); }
+.fp-time-row { display: flex; align-items: flex-end; justify-content: space-between; }
+.fp-time-label { font-size: 6px; font-weight: 800; letter-spacing: 1.4px; text-transform: uppercase; color: rgba(19,17,13,0.35); margin-bottom: 3px; }
+.fp-time-val { font-family: Impact,'Arial Narrow',Arial,sans-serif; font-size: 42px; letter-spacing: -2px; line-height: 1; color: #13110D; font-variant-numeric: tabular-nums; }
+.fp-pin-col { text-align: right; }
+.fp-pin-val { font-family: Impact,'Arial Narrow',Arial,sans-serif; font-size: 30px; letter-spacing: 3px; color: var(--amber); line-height: 1; }
+.fp-tear { height: 1px; background: repeating-linear-gradient(to right,rgba(19,17,13,0.18) 0,rgba(19,17,13,0.18) 5px,transparent 5px,transparent 10px); }
+.fp-stub { background: var(--chocolate); padding: 12px 18px 16px; display: flex; flex-direction: column; gap: 10px; }
+.fp-stub-top { display: flex; justify-content: space-between; align-items: flex-start; }
+.fp-rider-label { font-size: 6px; font-weight: 800; letter-spacing: .2em; text-transform: uppercase; color: #C8A060; margin-bottom: 3px; }
+.fp-rider-name { font-size: 13px; font-weight: 700; color: var(--cream); }
+.fp-verdict { background: rgba(24,179,106,0.18); border-radius: 6px; padding: 4px 8px; }
+.fp-verdict-txt { font-size: 7px; font-weight: 900; letter-spacing: .1em; text-transform: uppercase; color: var(--green); }
+.fp-bc-row { display: flex; align-items: center; gap: 10px; }
+.fp-bc { display: flex; gap: 2px; height: 22px; align-items: stretch; flex: 1; }
+.fp-bc-label { font-size: 6px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: rgba(200,160,96,0.5); white-space: nowrap; }
+
+/* ────────────────────────────────────────────
+   PANEL 4 — Week calendar + time
+   ──────────────────────────────────────────── */
+.vis-week {
+  background: #060606;
+  border: 1px solid rgba(255,255,255,0.05);
+  flex: 1; display: flex; flex-direction: column;
+  padding: 36px 32px;
+}
+.vw-days { display: flex; gap: 8px; margin-bottom: 32px; }
+.vw-day {
+  flex: 1; border-radius: 8px; padding: 10px 4px;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+}
+.vw-day.active { background: var(--amber); }
+.vw-day.dim { background: rgba(255,255,255,0.04); }
+.vw-day-letter { font-size: 8px; font-weight: 900; letter-spacing: .12em; text-transform: uppercase; }
+.vw-day.active .vw-day-letter { color: #000; }
+.vw-day.dim .vw-day-letter { color: rgba(255,255,255,0.18); }
+.vw-day-dot { width: 5px; height: 5px; border-radius: 50%; }
+.vw-day.active .vw-day-dot { background: rgba(0,0,0,0.3); }
+.vw-day.dim .vw-day-dot { background: rgba(255,255,255,0.08); }
+.vw-time {
+  font-family: Impact,'Arial Narrow',Arial,sans-serif;
+  font-size: clamp(60px,10vw,96px); line-height: .9; letter-spacing: -3px;
+  color: var(--cream);
+}
+.vw-time-label { font-size: 9px; font-weight: 700; letter-spacing: .22em; text-transform: uppercase; color: var(--amber); margin-top: 10px; }
+.vw-footer {
+  margin-top: auto; padding-top: 28px;
+  display: flex; align-items: center; justify-content: space-between;
+}
+.vw-status { font-size: 9px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: rgba(255,255,255,0.2); }
+.vw-live { display: flex; align-items: center; gap: 6px; font-size: 9px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--green); }
+.vw-live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); animation: puls 1.8s ease-out infinite; }
+
+/* ── BOLD STATEMENT ── */
+.statement {
+  padding: clamp(80px,10vw,140px) clamp(24px,5vw,72px);
+  text-align: center;
+  border-top: 1px solid rgba(255,255,255,0.05);
+  position: relative; overflow: hidden;
+}
+.statement-bg {
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse 70% 80% at 50% 50%, rgba(240,112,32,0.04) 0%, transparent 70%);
+}
+.statement-h {
+  font-family: Impact,'Arial Narrow',Arial,sans-serif;
+  font-size: clamp(40px,7.5vw,90px); line-height: .92; letter-spacing: -.02em; color: var(--cream);
+  max-width: 900px; margin: 0 auto 20px; text-wrap: balance; position: relative;
+}
+.statement-h em { color: var(--amber); font-style: normal; }
+.statement-sub { font-size: clamp(14px,1.6vw,17px); color: var(--mid); max-width: 500px; margin: 0 auto; line-height: 1.65; position: relative; }
+
+/* ── FEATURES GRID ── */
+.feat-section {
+  padding: clamp(72px,8vw,120px) clamp(24px,5vw,72px);
+  border-top: 1px solid rgba(255,255,255,0.05);
+}
+.feat-header { margin-bottom: 52px; display: flex; align-items: flex-end; justify-content: space-between; gap: 32px; flex-wrap: wrap; }
+.feat-header-h { font-family: Impact,'Arial Narrow',Arial,sans-serif; font-size: clamp(36px,5vw,56px); line-height: .95; color: var(--cream); letter-spacing: -.01em; }
+.feat-header-sub { font-size: 13px; color: var(--mid); line-height: 1.65; max-width: 320px; }
+
+.feat-mosaic { display: grid; grid-template-columns: repeat(12,1fr); gap: 12px; }
+.fm-a { grid-column: span 8; }
+.fm-b { grid-column: span 4; }
+.fm-c { grid-column: span 4; }
+.fm-d { grid-column: span 8; }
+@media (max-width: 900px) { .fm-a,.fm-b,.fm-c,.fm-d { grid-column: span 12; } }
+
+.feat-tile {
+  border-radius: 18px; overflow: hidden;
+  transition: transform .2s;
+  position: relative;
+  display: flex; flex-direction: column;
+}
+.feat-tile:hover { transform: translateY(-2px); }
+
+/* ── Tile A: Route intelligence ── */
+.fm-a {
+  background: #0A0A0A;
+  border: 1px solid rgba(255,255,255,0.05);
+}
+.fta-top {
+  padding: 28px 30px 20px;
+  display: flex; align-items: flex-end; gap: 0; justify-content: space-between;
+  border-bottom: 1px solid rgba(255,255,255,0.05);
+}
+.fta-code {
+  font-family: Impact,'Arial Narrow',Arial,sans-serif;
+  font-size: clamp(44px,6vw,72px); line-height: 1; letter-spacing: -2px;
+}
+.fta-code-sub { font-size: 7px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; margin-top: 5px; }
+.fta-mid { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-bottom: 12px; }
+.fta-arrow { font-size: 22px; color: rgba(255,255,255,0.12); }
+.fta-bottom {
+  display: flex;
+}
+.fta-metric {
+  flex: 1; padding: 18px 20px;
+  border-right: 1px solid rgba(255,255,255,0.05);
+}
+.fta-metric:last-child { border-right: none; }
+.fta-ml { font-size: 7px; font-weight: 800; letter-spacing: .2em; text-transform: uppercase; color: rgba(255,255,255,0.2); margin-bottom: 5px; }
+.fta-mv { font-family: Impact,'Arial Narrow',Arial,sans-serif; font-size: clamp(20px,2.5vw,28px); letter-spacing: -.01em; line-height: 1; }
+.fta-ms { font-size: 9px; color: var(--mid); margin-top: 3px; }
+.fta-copy { padding: 20px 30px 28px; }
+.fta-copy-h { font-size: 15px; font-weight: 800; color: var(--ink); margin-bottom: 6px; }
+.fta-copy-b { font-size: 12px; color: var(--mid); line-height: 1.65; }
+
+/* ── Tile B: PIN ── */
+.fm-b {
+  background: var(--chocolate);
+  border: 1px solid rgba(200,160,96,0.1);
+  min-height: 280px;
+}
+.ftb-inner {
+  flex: 1; display: flex; flex-direction: column;
+  padding: 28px 24px;
+}
+.ftb-label { font-size: 7px; font-weight: 800; letter-spacing: .24em; text-transform: uppercase; color: #C8A060; margin-bottom: auto; }
+.ftb-pin {
+  font-family: Impact,'Arial Narrow',Arial,sans-serif;
+  font-size: clamp(52px,7vw,80px); letter-spacing: 6px; color: var(--amber); line-height: 1;
+  margin: 24px 0 8px;
+}
+.ftb-pin-label { font-size: 7px; font-weight: 800; letter-spacing: .22em; text-transform: uppercase; color: rgba(200,160,96,0.45); }
+.ftb-tear { height: 1px; margin: 20px -24px; background: repeating-linear-gradient(to right,rgba(200,160,96,0.18) 0,rgba(200,160,96,0.18) 5px,transparent 5px,transparent 10px); }
+.ftb-foot { font-size: 11px; color: rgba(238,240,250,0.35); line-height: 1.55; }
+
+/* ── Tile C: Post once ── */
+.fm-c {
+  background: #080808;
+  border: 1px solid rgba(255,255,255,0.05);
+  min-height: 280px;
+}
+.ftc-inner {
+  flex: 1; display: flex; flex-direction: column;
+  padding: 28px 24px;
+}
+.ftc-label { font-size: 7px; font-weight: 800; letter-spacing: .24em; text-transform: uppercase; color: var(--amber); margin-bottom: 20px; }
+.ftc-days { display: flex; gap: 5px; margin-bottom: 20px; }
+.ftc-day {
+  flex: 1; background: var(--amber); border-radius: 5px;
+  padding: 7px 2px; text-align: center;
+  font-size: 7px; font-weight: 900; letter-spacing: .08em; text-transform: uppercase; color: #000;
+}
+.ftc-day.off { background: rgba(255,255,255,0.05); color: rgba(255,255,255,0.14); }
+.ftc-big {
+  font-family: Impact,'Arial Narrow',Arial,sans-serif;
+  font-size: clamp(36px,5vw,52px); line-height: 1; letter-spacing: -.01em;
+  color: var(--cream); margin-bottom: 10px;
+}
+.ftc-big span { color: var(--amber); }
+.ftc-foot { font-size: 11px; color: var(--mid); line-height: 1.55; margin-top: auto; }
+
+/* ── Tile D: Recurrence ── */
+.fm-d {
+  background: #080808;
+  border: 1px solid rgba(255,255,255,0.05);
+}
+.ftd-top { padding: 28px 30px 24px; border-bottom: 1px solid rgba(255,255,255,0.05); display: flex; gap: 16px; align-items: stretch; }
+.ftd-pass {
+  flex: 1; border-radius: 10px; overflow: hidden;
+}
+.ftd-pass-band { padding: 7px 10px; display: flex; justify-content: space-between; align-items: center; }
+.ftd-pass-face { padding: 10px 10px 8px; }
+.ftd-pass-code { font-family: Impact,'Arial Narrow',Arial,sans-serif; font-size: clamp(22px,3vw,30px); letter-spacing: -1px; line-height: 1; }
+.ftd-pass-sub { font-size: 6px; font-weight: 700; letter-spacing: .15em; text-transform: uppercase; margin-top: 4px; }
+.ftd-pass-tear { height: 1px; }
+.ftd-pass-stub { padding: 8px 10px 10px; }
+.ftd-pass-stub-l { font-size: 6px; font-weight: 800; letter-spacing: .18em; text-transform: uppercase; margin-bottom: 3px; }
+.ftd-pass-stub-v { font-size: 10px; font-weight: 700; }
+
+.ftd-connector { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 0 4px; }
+.ftd-conn-line { width: 1px; flex: 1; background: rgba(24,179,106,0.25); }
+.ftd-conn-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); animation: puls 1.8s ease-out infinite; }
+.ftd-conn-label { font-size: 7px; font-weight: 900; letter-spacing: .1em; text-transform: uppercase; color: var(--green); writing-mode: vertical-rl; }
+
+.ftd-bottom { padding: 20px 30px 28px; }
+.ftd-copy-h { font-size: 15px; font-weight: 800; color: var(--ink); margin-bottom: 6px; }
+.ftd-copy-b { font-size: 12px; color: var(--mid); line-height: 1.65; }
+
+/* ── PRICING BAND ── */
+.pricing {
+  background: var(--amber);
+  padding: clamp(72px,8vw,120px) clamp(24px,5vw,72px);
+  display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: center;
+}
+@media (max-width: 700px) { .pricing { grid-template-columns: 1fr; } }
+.pricing-h { font-family: Impact,'Arial Narrow',Arial,sans-serif; font-size: clamp(48px,8vw,96px); line-height: .9; letter-spacing: -.02em; color: #000; text-wrap: balance; }
+.pricing-sub { font-size: 16px; color: rgba(0,0,0,0.65); line-height: 1.65; margin-bottom: 30px; }
+.btn-black { display: inline-flex; align-items: center; gap: 7px; background: #000; color: var(--amber); padding: 14px 28px; border-radius: 9px; font-family: Impact,Arial,sans-serif; font-size: 13px; letter-spacing: .1em; text-transform: uppercase; text-decoration: none; transition: transform .1s; }
+.btn-black:hover { transform: scale(1.02); }
+.pricing-detail { margin-top: 16px; font-size: 11px; color: rgba(0,0,0,0.4); letter-spacing: .04em; }
+
+/* ── DOWNLOAD ── */
+.dl {
+  padding: clamp(80px,10vw,140px) clamp(24px,5vw,72px);
+  display: grid; grid-template-columns: 1fr auto; gap: 48px; align-items: center;
+  border-top: 1px solid rgba(255,255,255,0.05);
+}
+@media (max-width: 600px) { .dl { grid-template-columns: 1fr; } }
+.dl-h { font-family: Impact,'Arial Narrow',Arial,sans-serif; font-size: clamp(56px,10vw,108px); line-height: .88; letter-spacing: -.02em; color: var(--cream); margin-bottom: 20px; }
+.dl-h span { color: var(--amber); }
+.dl-sub { font-size: 15px; color: var(--mid); line-height: 1.65; margin-bottom: 30px; max-width: 440px; }
+.dl-note { margin-top: 14px; font-size: 10px; color: rgba(255,255,255,0.18); letter-spacing: .06em; }
+.qr { background: #fff; border-radius: 12px; padding: 10px; width: 130px; height: 130px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.qr svg { width: 110px; height: 110px; }
+
+/* ── FOOTER ── */
+footer {
+  background: #050505; border-top: 1px solid rgba(255,255,255,0.04);
+  padding: 28px clamp(24px,5vw,72px);
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px;
+}
+.footer-note { font-size: 10px; color: rgba(255,255,255,0.18); letter-spacing: .06em; }
+</style>
+
+<!-- NAV -->
+<nav id="nav">
+  <a class="nav-logo" href="#">
+    <div class="nav-d">D</div>
+    <div class="nav-word">DEPART</div>
+  </a>
+  <a class="nav-cta" href="https://plains-carpool.vercel.app/download.html">Get the App</a>
+</nav>
+
+<!-- HERO -->
+<section class="hero">
+  <div class="hero-bg"></div>
+  <div class="hero-grid"></div>
+  <div class="hero-copy">
+    <p class="hero-eyebrow">India &mdash; 2026</p>
+    <h1 class="hero-h1">Your commute,<br><em>shared.</em></h1>
+    <p class="hero-sub">Type where you're going. Depart matches you with a colleague on the same route — every weekday, automatically. No apps, no calls, no awkward asks.</p>
+    <div class="hero-actions">
+      <a class="btn-a" href="https://plains-carpool.vercel.app/download.html">&#x2193;&nbsp; Download APK</a>
+      <button class="btn-share" id="heroShare" onclick="shareDepart()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+        Share
       </button>
-      <button id="demo-toggle" class="demo-btn" aria-pressed="false">Demo</button>
+    </div>
+    <div class="live-badge"><span class="live-dot"></span>Live &middot; Vercel &middot; Turso &middot; Gemini AI</div>
+  </div>
+
+  <div class="hero-pass">
+    <div class="fp-band">
+      <span class="fp-band-l">DEPART</span>
+      <span class="fp-band-r">&#x25CF; STRONG MATCH</span>
+    </div>
+    <div class="fp-face">
+      <div class="fp-codes-row">
+        <div class="fp-code">
+          <div class="fp-code-big">GFD</div>
+          <div class="fp-code-city">Gachibowli</div>
+        </div>
+        <div class="fp-sep-col"><div class="fp-sep-line"></div></div>
+        <div class="fp-code fp-code-right">
+          <div class="fp-code-big" style="text-align:right">HTC</div>
+          <div class="fp-code-city" style="text-align:right">HITEC City</div>
+        </div>
+      </div>
+      <div class="fp-time-row">
+        <div>
+          <div class="fp-time-label">Departure</div>
+          <div class="fp-time-val">08:45</div>
+        </div>
+        <div class="fp-pin-col">
+          <div class="fp-time-label" style="text-align:right">Boarding PIN</div>
+          <div class="fp-pin-val">4829</div>
+        </div>
+      </div>
+    </div>
+    <div class="fp-tear"></div>
+    <div class="fp-stub">
+      <div class="fp-stub-top">
+        <div>
+          <div class="fp-rider-label">Passenger</div>
+          <div class="fp-rider-name">ADITYA S.</div>
+        </div>
+        <div class="fp-verdict"><div class="fp-verdict-txt">&#x2713; Confirmed</div></div>
+      </div>
+      <div class="fp-bc-row">
+        <div class="fp-bc" id="hp-bc"></div>
+        <div class="fp-bc-label">DPT&middot;GFD&middot;HTC</div>
+      </div>
     </div>
   </div>
-</header>
+</section>
 
-<div id="demo-banner" class="demo-banner" hidden>
-  <span class="demo-label">Demo</span>
-  <span class="demo-desc">Simulated commute — no GPS needed</span>
-  <div class="demo-progress-bar"><div class="demo-bar-fill" id="demo-bar-fill"></div></div>
-</div>
+<!-- STORY -->
+<div class="story">
 
-<div id="toasts" role="status" aria-live="polite"></div>
-
-<main id="content">
-  <div id="onboarding" class="onboarding-panel">
-    <h2>Share the commute,<br>share the cost.</h2>
-    <input id="name"  placeholder="Your name" autocomplete="name" />
-    <input id="phone" type="tel" placeholder="Phone number" autocomplete="tel" />
-    <button id="saveContact" class="btn btn-primary">Get started →</button>
-  </div>
-
-  <div id="app" hidden>
-    <div id="inbox"></div>
-    <div id="map"></div>
-    <div id="out"></div>
-  </div>
-</main>
-
-<div id="dock">
-  <div class="dock-inner">
-    <input id="region" class="region" value="Hyderabad, Telangana, India" aria-label="City" />
-    <div class="role-toggle" id="roleToggle">
-      <button class="toggle-opt active" data-role="taker">Need a ride</button>
-      <button class="toggle-opt" data-role="giver">I'm driving</button>
+  <!-- STEP 1 — left copy, right visual -->
+  <div class="story-step r">
+    <div class="ss-num">01</div>
+    <div class="ss-copy">
+      <div class="ss-eyebrow">Step one</div>
+      <h2 class="ss-h">Just type where you're going.</h2>
+      <p class="ss-body">No forms. No dropdowns. Write it the way you'd say it — "leaving Gachibowli at 9 for HITEC via ORR." The AI reads origin, destination, time, and days from natural language.</p>
     </div>
-    <div class="compose-row">
-      <textarea id="box" rows="1" placeholder='e.g. "leaving gachibowli at 9 for hitech city"'></textarea>
-      <button id="post" class="post-btn" aria-label="Post">
-        <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-          <path d="M9 13.5V4.5M4.5 9L9 4.5 13.5 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </button>
+    <div class="ss-vis">
+      <div class="vis-parse">
+        <div class="vp-ghost-input">"leaving gachibowli fin district around 9 for hitec city, weekdays via orr"</div>
+        <div class="vp-field">
+          <div class="vp-field-label">Origin</div>
+          <div class="vp-field-value accent">Gachibowli<br>Fin. District</div>
+        </div>
+        <div class="vp-field">
+          <div class="vp-field-label">Destination</div>
+          <div class="vp-field-value green">HITEC City<br>Madhapur</div>
+        </div>
+        <div class="vp-field">
+          <div class="vp-field-label">Departure</div>
+          <div class="vp-field-value" style="color:var(--cream)">09:00 &nbsp;<span style="font-size:0.55em;color:var(--mid);letter-spacing:.12em">WEEKDAYS</span></div>
+        </div>
+        <div class="vp-bottom-band">
+          <span class="vp-bottom-label">Parsed &middot; Ready to match</span>
+          <div class="vp-bottom-bc" id="parse-bc"></div>
+        </div>
+      </div>
     </div>
   </div>
-</div>
 
-<script src="app.js"></script>
-</body>
-</html>
+  <!-- STEP 2 — flip -->
+  <div class="story-step flip r d1">
+    <div class="ss-num">02</div>
+    <div class="ss-copy">
+      <div class="ss-eyebrow">Step two</div>
+      <h2 class="ss-h">Scored on the actual route.</h2>
+      <p class="ss-body">Not just "same area." Your pickup is projected onto the driver's real polyline. Within 2 minutes off-route — strong match. 5 minutes — possible. Beyond that — we skip it.</p>
+    </div>
+    <div class="ss-vis">
+      <div class="vis-route-codes">
+        <div class="vrc-top">
+          <div>
+            <div class="vrc-code" style="color:var(--amber)">GFD</div>
+            <div class="vrc-code-sub" style="color:rgba(240,112,32,0.45)">Gachibowli</div>
+          </div>
+          <div class="vrc-connector">
+            <div class="vrc-arrow">&#x2192;</div>
+            <div class="vrc-gap-label">Gap</div>
+            <div class="vrc-gap-val">3 min</div>
+          </div>
+          <div style="text-align:right">
+            <div class="vrc-code" style="color:var(--green)">HTC</div>
+            <div class="vrc-code-sub" style="color:rgba(24,179,106,0.45);text-align:right">HITEC City</div>
+          </div>
+        </div>
+        <div class="vrc-metrics">
+          <div class="vrc-metric">
+            <div class="vrc-ml">Detour</div>
+            <div class="vrc-mv" style="color:var(--green)">1.8 km</div>
+            <div class="vrc-ms">off driver's path</div>
+          </div>
+          <div class="vrc-metric">
+            <div class="vrc-ml">Time gap</div>
+            <div class="vrc-mv" style="color:var(--amber)">3 min</div>
+            <div class="vrc-ms">departure delta</div>
+          </div>
+          <div class="vrc-metric">
+            <div class="vrc-ml">Match</div>
+            <div class="vrc-mv" style="color:var(--green)">STRONG</div>
+            <div class="vrc-ms">auto-confirmed</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- STEP 3 — left copy, right visual -->
+  <div class="story-step r d1">
+    <div class="ss-num">03</div>
+    <div class="ss-copy">
+      <div class="ss-eyebrow">Step three</div>
+      <h2 class="ss-h">Your boarding pass. Your PIN.</h2>
+      <p class="ss-body">A 4-digit PIN is all that exchanges at pickup. No phone numbers, no group chats, no awkward DMs. The pass shows who, where, and when — nothing more is needed.</p>
+    </div>
+    <div class="ss-vis">
+      <div class="vis-pass-full">
+        <div class="full-pass">
+          <div class="fp-band">
+            <span class="fp-band-l">DEPART</span>
+            <span class="fp-band-r">&#x25CF; STRONG MATCH</span>
+          </div>
+          <div class="fp-face">
+            <div class="fp-codes-row">
+              <div class="fp-code">
+                <div class="fp-code-big">GFD</div>
+                <div class="fp-code-city">Gachibowli</div>
+              </div>
+              <div class="fp-sep-col"><div class="fp-sep-line"></div></div>
+              <div class="fp-code fp-code-right">
+                <div class="fp-code-big" style="text-align:right">HTC</div>
+                <div class="fp-code-city" style="text-align:right">HITEC City</div>
+              </div>
+            </div>
+            <div class="fp-time-row">
+              <div>
+                <div class="fp-time-label">Departure</div>
+                <div class="fp-time-val">09:00</div>
+              </div>
+              <div class="fp-pin-col">
+                <div class="fp-time-label" style="text-align:right">Boarding PIN</div>
+                <div class="fp-pin-val">4829</div>
+              </div>
+            </div>
+          </div>
+          <div class="fp-tear"></div>
+          <div class="fp-stub">
+            <div class="fp-stub-top">
+              <div>
+                <div class="fp-rider-label">Passenger</div>
+                <div class="fp-rider-name">ADITYA S.</div>
+              </div>
+              <div class="fp-verdict"><div class="fp-verdict-txt">&#x2713; Confirmed</div></div>
+            </div>
+            <div class="fp-bc-row">
+              <div class="fp-bc" id="full-bc"></div>
+              <div class="fp-bc-label">DPT&middot;GFD&middot;HTC</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- STEP 4 — flip -->
+  <div class="story-step flip r d1">
+    <div class="ss-num">04</div>
+    <div class="ss-copy">
+      <div class="ss-eyebrow">Step four</div>
+      <h2 class="ss-h">Post once. Ride every weekday.</h2>
+      <p class="ss-body">Say "weekdays" once and walk away. Every morning the system re-scores every pair on the board. You hear about it only when your match changes — not daily noise.</p>
+    </div>
+    <div class="ss-vis">
+      <div class="vis-week">
+        <div class="vw-days">
+          <div class="vw-day active"><div class="vw-day-letter">M</div><div class="vw-day-dot"></div></div>
+          <div class="vw-day active"><div class="vw-day-letter">T</div><div class="vw-day-dot"></div></div>
+          <div class="vw-day active"><div class="vw-day-letter">W</div><div class="vw-day-dot"></div></div>
+          <div class="vw-day active"><div class="vw-day-letter">T</div><div class="vw-day-dot"></div></div>
+          <div class="vw-day active"><div class="vw-day-letter">F</div><div class="vw-day-dot"></div></div>
+          <div class="vw-day dim"><div class="vw-day-letter">S</div><div class="vw-day-dot"></div></div>
+          <div class="vw-day dim"><div class="vw-day-letter">S</div><div class="vw-day-dot"></div></div>
+        </div>
+        <div class="vw-time">06:00</div>
+        <div class="vw-time-label">IST &middot; Daily re-score</div>
+        <div class="vw-footer">
+          <span class="vw-status">24 active pairs &middot; 128 comparisons</span>
+          <span class="vw-live"><span class="vw-live-dot"></span>Running</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div><!-- /story -->
+
+<!-- BOLD STATEMENT -->
+<section class="statement">
+  <div class="statement-bg"></div>
+  <h2 class="statement-h r">The commute is<br><em>dead time.</em><br>We fixed that.</h2>
+  <p class="statement-sub r d1">One seat. One colleague. Same road. No surge, no platform cut. The money goes to the driver — that's it.</p>
+</section>
+
+<!-- FEATURES MOSAIC -->
+<section class="feat-section">
+  <div class="feat-header">
+    <h2 class="feat-header-h r">Built for real<br>daily commuters.</h2>
+    <p class="feat-header-sub r d1">Not a marketplace. Not an on-demand cab. A colleague carpool system that knows your route, your time, and your week.</p>
+  </div>
+  <div class="feat-mosaic">
+
+    <!-- TILE A: Route intelligence — wide, boarding pass code display -->
+    <div class="feat-tile fm-a r">
+      <div class="fta-top">
+        <div>
+          <div class="fta-code" style="color:var(--amber)">GFD</div>
+          <div class="fta-code-sub" style="color:rgba(240,112,32,0.4)">Gachibowli</div>
+        </div>
+        <div class="fta-mid">
+          <div class="fta-arrow">&#x2192;</div>
+        </div>
+        <div style="text-align:right">
+          <div class="fta-code" style="color:var(--green)">HTC</div>
+          <div class="fta-code-sub" style="color:rgba(24,179,106,0.4);text-align:right">HITEC City</div>
+        </div>
+      </div>
+      <div class="fta-bottom">
+        <div class="fta-metric">
+          <div class="fta-ml">Detour</div>
+          <div class="fta-mv" style="color:var(--green)">1.8 km</div>
+          <div class="fta-ms">off driver's path</div>
+        </div>
+        <div class="fta-metric">
+          <div class="fta-ml">Time gap</div>
+          <div class="fta-mv" style="color:var(--amber)">3 min</div>
+          <div class="fta-ms">departure delta</div>
+        </div>
+        <div class="fta-metric">
+          <div class="fta-ml">Verdict</div>
+          <div class="fta-mv" style="color:var(--green)">STRONG</div>
+          <div class="fta-ms">auto-confirmed</div>
+        </div>
+      </div>
+      <div class="fta-copy">
+        <div class="fta-copy-h">Pickup scored on the actual polyline</div>
+        <div class="fta-copy-b">Not just "same area." Your pickup is projected onto the driver's real route. 280m off-path — calculated, not guessed. Strong matches add under 2 min.</div>
+      </div>
+    </div>
+
+    <!-- TILE B: PIN — dark stub, giant amber code -->
+    <div class="feat-tile fm-b r d1">
+      <div class="ftb-inner">
+        <div class="ftb-label">Boarding PIN</div>
+        <div class="ftb-pin">4829</div>
+        <div class="ftb-pin-label">Confirms identity at pickup</div>
+        <div class="ftb-tear"></div>
+        <div class="ftb-foot">No phone numbers exchanged. No group chat. One 4-digit code — that's the handshake.</div>
+      </div>
+    </div>
+
+    <!-- TILE C: Post once — weekday blocks + big type -->
+    <div class="feat-tile fm-c r d2">
+      <div class="ftc-inner">
+        <div class="ftc-label">Zero overhead</div>
+        <div class="ftc-days">
+          <div class="ftc-day">M</div>
+          <div class="ftc-day">T</div>
+          <div class="ftc-day">W</div>
+          <div class="ftc-day">T</div>
+          <div class="ftc-day">F</div>
+          <div class="ftc-day off">S</div>
+          <div class="ftc-day off">S</div>
+        </div>
+        <div class="ftc-big">Post <span>once.</span></div>
+        <div class="ftc-foot">The 6 AM cron re-scores every active pair daily. You're notified only when a match actually changes.</div>
+      </div>
+    </div>
+
+    <!-- TILE D: Recurrence — two mini passes connected -->
+    <div class="feat-tile fm-d r d3">
+      <div class="ftd-top">
+        <!-- Driver pass: recurring -->
+        <div class="ftd-pass" style="background:var(--chocolate)">
+          <div class="ftd-pass-band" style="background:rgba(200,160,96,0.15)">
+            <span style="font-size:7px;font-weight:900;letter-spacing:2px;color:#C8A060;text-transform:uppercase">DRIVER</span>
+            <span style="font-size:6px;font-weight:700;color:rgba(200,160,96,0.35);letter-spacing:1px;text-transform:uppercase">Recurring</span>
+          </div>
+          <div class="ftd-pass-face">
+            <div class="ftd-pass-code" style="color:var(--cream)">MON–FRI</div>
+            <div class="ftd-pass-sub" style="color:rgba(243,239,227,0.35)">Every weekday</div>
+          </div>
+          <div class="ftd-pass-tear" style="background:repeating-linear-gradient(to right,rgba(200,160,96,0.18) 0,rgba(200,160,96,0.18) 5px,transparent 5px,transparent 10px)"></div>
+          <div class="ftd-pass-stub" style="background:#120D06">
+            <div class="ftd-pass-stub-l" style="color:#C8A060">Origin</div>
+            <div class="ftd-pass-stub-v" style="color:var(--cream)">Gachibowli</div>
+          </div>
+        </div>
+
+        <div class="ftd-connector">
+          <div class="ftd-conn-line"></div>
+          <div class="ftd-conn-dot"></div>
+          <div class="ftd-conn-label">Match</div>
+          <div class="ftd-conn-dot"></div>
+          <div class="ftd-conn-line"></div>
+        </div>
+
+        <!-- Rider pass: specific date -->
+        <div class="ftd-pass" style="background:var(--cream)">
+          <div class="ftd-pass-band" style="background:rgba(240,112,32,0.14)">
+            <span style="font-size:7px;font-weight:900;letter-spacing:2px;color:var(--amber);text-transform:uppercase">RIDER</span>
+            <span style="font-size:6px;font-weight:700;color:rgba(240,112,32,0.4);letter-spacing:1px;text-transform:uppercase">Specific</span>
+          </div>
+          <div class="ftd-pass-face">
+            <div class="ftd-pass-code" style="color:#13110D">TUE 15</div>
+            <div class="ftd-pass-sub" style="color:rgba(19,17,13,0.35)">One-off date</div>
+          </div>
+          <div class="ftd-pass-tear" style="background:repeating-linear-gradient(to right,rgba(19,17,13,0.15) 0,rgba(19,17,13,0.15) 5px,transparent 5px,transparent 10px)"></div>
+          <div class="ftd-pass-stub" style="background:#EAE5D8">
+            <div class="ftd-pass-stub-l" style="color:rgba(19,17,13,0.4)">Destination</div>
+            <div class="ftd-pass-stub-v" style="color:#13110D">HITEC City</div>
+          </div>
+        </div>
+      </div>
+      <div class="ftd-bottom">
+        <div class="ftd-copy-h">Recurring driver meets specific rider. Every time.</div>
+        <div class="ftd-copy-b">A driver posting "Mon–Fri" and a rider posting a specific Tuesday resolve correctly — actual weekday overlap, not date string equality.</div>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+
+<!-- DOWNLOAD -->
+<section class="dl">
+  <div>
+    <h2 class="dl-h r">Get on<br><span>board.</span></h2>
+    <p class="dl-sub r d1">Scan the QR or tap below. Android 6.0+. No Play Store — enable "Install from unknown sources" once, done.</p>
+    <a class="btn-a r d2" href="/download.html" style="display:inline-flex;">&#x2193;&nbsp; Download APK &mdash; 75 MB</a>
+    <p class="dl-note r d3">v1.0.0 &middot; Pilot &middot; plains-carpool.vercel.app</p>
+  </div>
+  <div class="qr r d2">
+    <svg width="37mm" height="37mm" version="1.1" viewBox="0 0 37 37" xmlns="http://www.w3.org/2000/svg"><path d="M2,2H3V3H2zM3,2H4V3H3zM4,2H5V3H4zM5,2H6V3H5zM6,2H7V3H6zM7,2H8V3H7zM8,2H9V3H8zM13,2H14V3H13zM16,2H17V3H16zM18,2H19V3H18zM20,2H21V3H20zM28,2H29V3H28zM29,2H30V3H29zM30,2H31V3H30zM31,2H32V3H31zM32,2H33V3H32zM33,2H34V3H33zM34,2H35V3H34zM2,3H3V4H2zM8,3H9V4H8zM10,3H11V4H10zM12,3H13V4H12zM13,3H14V4H13zM15,3H16V4H15zM16,3H17V4H16zM19,3H20V4H19zM22,3H23V4H22zM23,3H24V4H23zM24,3H25V4H24zM26,3H27V4H26zM28,3H29V4H28zM34,3H35V4H34zM2,4H3V5H2zM4,4H5V5H4zM5,4H6V5H5zM6,4H7V5H6zM8,4H9V5H8zM10,4H11V5H10zM11,4H12V5H11zM12,4H13V5H12zM14,4H15V5H14zM15,4H16V5H15zM17,4H18V5H17zM18,4H19V5H18zM19,4H20V5H19zM20,4H21V5H20zM21,4H22V5H21zM22,4H23V5H22zM25,4H26V5H25zM28,4H29V5H28zM30,4H31V5H30zM31,4H32V5H31zM32,4H33V5H32zM34,4H35V5H34zM2,5H3V6H2zM4,5H5V6H4zM5,5H6V6H5zM6,5H7V6H6zM8,5H9V6H8zM10,5H11V6H10zM11,5H12V6H11zM12,5H13V6H12zM13,5H14V6H13zM14,5H15V6H14zM17,5H18V6H17zM21,5H22V6H21zM25,5H26V6H25zM26,5H27V6H26zM28,5H29V6H28zM30,5H31V6H30zM31,5H32V6H31zM32,5H33V6H32zM34,5H35V6H34zM2,6H3V7H2zM4,6H5V7H4zM5,6H6V7H5zM6,6H7V7H6zM8,6H9V7H8zM11,6H12V7H11zM12,6H13V7H12zM13,6H14V7H13zM15,6H16V7H15zM17,6H18V7H17zM19,6H20V7H19zM20,6H21V7H20zM23,6H24V7H23zM26,6H27V7H26zM28,6H29V7H28zM30,6H31V7H30zM31,6H32V7H31zM32,6H33V7H32zM34,6H35V7H34zM2,7H3V8H2zM8,7H9V8H8zM13,7H14V8H13zM14,7H15V8H14zM15,7H16V8H15zM16,7H17V8H16zM18,7H19V8H18zM22,7H23V8H22zM23,7H24V8H23zM28,7H29V8H28zM34,7H35V8H34zM2,8H3V9H2zM3,8H4V9H3zM4,8H5V9H4zM5,8H6V9H5zM6,8H7V9H6zM7,8H8V9H7zM8,8H9V9H8zM10,8H11V9H10zM12,8H13V9H12zM14,8H15V9H14zM16,8H17V9H16zM18,8H19V9H18zM20,8H21V9H20zM22,8H23V9H22zM24,8H25V9H24zM26,8H27V9H26zM28,8H29V9H28zM29,8H30V9H29zM30,8H31V9H30zM31,8H32V9H31zM32,8H33V9H32zM33,8H34V9H33zM34,8H35V9H34zM10,9H11V10H10zM11,9H12V10H11zM13,9H14V10H13zM20,9H21V10H20zM24,9H25V10H24zM25,9H26V10H25zM26,9H27V10H26zM2,10H3V11H2zM8,10H9V11H8zM10,10H11V11H10zM11,10H12V11H11zM13,10H14V11H13zM14,10H15V11H14zM15,10H16V11H15zM16,10H17V11H16zM17,10H18V11H17zM19,10H20V11H19zM20,10H21V11H20zM25,10H26V11H25zM26,10H27V11H26zM27,10H28V11H27zM28,10H29V11H28zM31,10H32V11H31zM32,10H33V11H32zM33,10H34V11H33zM3,11H4V12H3zM5,11H6V12H5zM6,11H7V12H6zM10,11H11V12H10zM12,11H13V12H12zM13,11H14V12H13zM14,11H15V12H14zM16,11H17V12H16zM17,11H18V12H17zM20,11H21V12H20zM21,11H22V12H21zM24,11H25V12H24zM25,11H26V12H25zM30,11H31V12H30zM31,11H32V12H31zM32,11H33V12H32zM2,12H3V13H2zM4,12H5V13H4zM5,12H6V13H5zM8,12H9V13H8zM9,12H10V13H9zM10,12H11V13H10zM17,12H18V13H17zM18,12H19V13H18zM20,12H21V13H20zM22,12H23V13H22zM23,12H24V13H23zM30,12H31V13H30zM32,12H33V13H32zM6,13H7V14H6zM7,13H8V14H7zM10,13H11V14H10zM11,13H12V14H11zM13,13H14V14H13zM16,13H17V14H16zM18,13H19V14H18zM21,13H22V14H21zM22,13H23V14H22zM24,13H25V14H24zM26,13H27V14H26zM28,13H29V14H28zM29,13H30V14H29zM30,13H31V14H30zM31,13H32V14H31zM32,13H33V14H32zM2,14H3V15H2zM4,14H5V15H4zM5,14H6V15H5zM7,14H8V15H7zM8,14H9V15H8zM12,14H13V15H12zM13,14H14V15H13zM15,14H16V15H15zM16,14H17V15H16zM17,14H18V15H17zM18,14H19V15H18zM19,14H20V15H19zM20,14H21V15H20zM22,14H23V15H22zM23,14H24V15H23zM24,14H25V15H24zM26,14H27V15H26zM28,14H29V15H28zM33,14H34V15H33zM34,14H35V15H34zM2,15H3V16H2zM4,15H5V16H4zM5,15H6V16H5zM6,15H7V16H6zM7,15H8V16H7zM9,15H10V16H9zM10,15H11V16H10zM12,15H13V16H12zM13,15H14V16H13zM15,15H16V16H15zM16,15H17V16H16zM18,15H19V16H18zM19,15H20V16H19zM22,15H23V16H22zM23,15H24V16H23zM24,15H25V16H24zM25,15H26V16H25zM27,15H28V16H27zM28,15H29V16H28zM29,15H30V16H29zM31,15H32V16H31zM33,15H34V16H33zM34,15H35V16H34zM2,16H3V17H2zM3,16H4V17H3zM4,16H5V17H4zM8,16H9V17H8zM9,16H10V17H9zM11,16H12V17H11zM12,16H13V17H12zM13,16H14V17H13zM19,16H20V17H19zM21,16H22V17H21zM23,16H24V17H23zM24,16H25V17H24zM26,16H27V17H26zM27,16H28V17H27zM28,16H29V17H28zM31,16H32V17H31zM33,16H34V17H33zM2,17H3V18H2zM4,17H5V18H4zM6,17H7V18H6zM7,17H8V18H7zM10,17H11V18H10zM11,17H12V18H11zM13,17H14V18H13zM15,17H16V18H15zM17,17H18V18H17zM20,17H21V18H20zM21,17H22V18H21zM26,17H27V18H26zM27,17H28V18H27zM30,17H31V18H30zM31,17H32V18H31zM32,17H33V18H32zM34,17H35V18H34zM3,18H4V19H3zM4,18H5V19H4zM7,18H8V19H7zM8,18H9V19H8zM13,18H14V19H13zM16,18H17V19H16zM19,18H20V19H19zM21,18H22V19H21zM24,18H25V19H24zM26,18H27V19H26zM27,18H28V19H27zM29,18H30V19H29zM30,18H31V19H30zM34,18H35V19H34zM3,19H4V20H3zM4,19H5V20H4zM6,19H7V20H6zM10,19H11V20H10zM17,19H18V20H17zM18,19H19V20H18zM19,19H20V20H19zM21,19H22V20H21zM22,19H23V20H22zM23,19H24V20H23zM25,19H26V20H25zM27,19H28V20H27zM28,19H29V20H28zM31,19H32V20H31zM32,19H33V20H32zM33,19H34V20H33zM34,19H35V20H34zM2,20H3V21H2zM3,20H4V21H3zM7,20H8V21H7zM8,20H9V21H8zM10,20H11V21H10zM13,20H14V21H13zM16,20H17V21H16zM17,20H18V21H17zM21,20H22V21H21zM22,20H23V21H22zM25,20H26V21H25zM28,20H29V21H28zM29,20H30V21H29zM31,20H32V21H31zM32,20H33V21H32zM34,20H35V21H34zM3,21H4V22H3zM6,21H7V22H6zM10,21H11V22H10zM15,21H16V22H15zM17,21H18V22H17zM19,21H20V22H19zM20,21H21V22H20zM23,21H24V22H23zM26,21H27V22H26zM30,21H31V22H30zM31,21H32V22H31zM32,21H33V22H32zM3,22H4V23H3zM4,22H5V23H4zM5,22H6V23H5zM6,22H7V23H6zM8,22H9V23H8zM11,22H12V23H11zM13,22H14V23H13zM14,22H15V23H14zM16,22H17V23H16zM17,22H18V23H17zM18,22H19V23H18zM22,22H23V23H22zM23,22H24V23H23zM24,22H25V23H24zM29,22H30V23H29zM30,22H31V23H30zM31,22H32V23H31zM2,23H3V24H2zM3,23H4V24H3zM5,23H6V24H5zM11,23H12V24H11zM14,23H15V24H14zM18,23H19V24H18zM20,23H21V24H20zM22,23H23V24H22zM24,23H25V24H24zM25,23H26V24H25zM29,23H30V24H29zM30,23H31V24H30zM31,23H32V24H31zM32,23H33V24H32zM2,24H3V25H2zM4,24H5V25H4zM7,24H8V25H7zM8,24H9V25H8zM10,24H11V25H10zM14,24H15V25H14zM15,24H16V25H15zM16,24H17V25H16zM17,24H18V25H17zM18,24H19V25H18zM19,24H20V25H19zM22,24H23V25H22zM29,24H30V25H29zM32,24H33V25H32zM33,24H34V25H33zM2,25H3V26H2zM5,25H6V26H5zM9,25H10V26H9zM10,25H11V26H10zM11,25H12V26H11zM13,25H14V26H13zM14,25H15V26H14zM20,25H21V26H20zM24,25H25V26H24zM26,25H27V26H26zM31,25H32V26H31zM32,25H33V26H32zM2,26H3V27H2zM3,26H4V27H3zM6,26H7V27H6zM7,26H8V27H7zM8,26H9V27H8zM10,26H11V27H10zM11,26H12V27H11zM12,26H13V27H12zM15,26H16V27H15zM16,26H17V27H16zM17,26H18V27H17zM18,26H19V27H18zM21,26H22V27H21zM25,26H26V27H25zM26,26H27V27H26zM27,26H28V27H27zM28,26H29V27H28zM29,26H30V27H29zM30,26H31V27H30zM31,26H32V27H31zM10,27H11V28H10zM12,27H13V28H12zM14,27H15V28H14zM16,27H17V28H16zM17,27H18V28H17zM18,27H19V28H18zM20,27H21V28H20zM21,27H22V28H21zM22,27H23V28H22zM26,27H27V28H26zM30,27H31V28H30zM32,27H33V28H32zM33,27H34V28H33zM34,27H35V28H34zM2,28H3V29H2zM3,28H4V29H3zM4,28H5V29H4zM5,28H6V29H5zM6,28H7V29H6zM7,28H8V29H7zM8,28H9V29H8zM12,28H13V29H12zM13,28H14V29H13zM14,28H15V29H14zM15,28H16V29H15zM16,28H17V29H16zM17,28H18V29H17zM20,28H21V29H20zM23,28H24V29H23zM25,28H26V29H25zM26,28H27V29H26zM28,28H29V29H28zM30,28H31V29H30zM32,28H33V29H32zM33,28H34V29H33zM2,29H3V30H2zM8,29H9V30H8zM11,29H12V30H11zM12,29H13V30H12zM13,29H14V30H13zM17,29H18V30H17zM18,29H19V30H18zM21,29H22V30H21zM22,29H23V30H22zM25,29H26V30H25zM26,29H27V30H26zM30,29H31V30H30zM31,29H32V30H31zM32,29H33V30H32zM33,29H34V30H33zM34,29H35V30H34zM2,30H3V31H2zM4,30H5V31H4zM5,30H6V31H5zM6,30H7V31H6zM8,30H9V31H8zM11,30H12V31H11zM12,30H13V31H12zM14,30H15V31H14zM17,30H18V31H17zM20,30H21V31H20zM23,30H24V31H23zM26,30H27V31H26zM27,30H28V31H27zM28,30H29V31H28zM29,30H30V31H29zM30,30H31V31H30zM31,30H32V31H31zM2,31H3V32H2zM4,31H5V32H4zM5,31H6V32H5zM6,31H7V32H6zM8,31H9V32H8zM12,31H13V32H12zM13,31H14V32H13zM14,31H15V32H14zM15,31H16V32H15zM18,31H19V32H18zM22,31H23V32H22zM24,31H25V32H24zM26,31H27V32H26zM27,31H28V32H27zM29,31H30V32H29zM30,31H31V32H30zM31,31H32V32H31zM32,31H33V32H32zM34,31H35V32H34zM2,32H3V33H2zM4,32H5V33H4zM5,32H6V33H5zM6,32H7V33H6zM8,32H9V33H8zM12,32H13V33H12zM15,32H16V33H15zM18,32H19V33H18zM19,32H20V33H19zM22,32H23V33H22zM23,32H24V33H23zM24,32H25V33H24zM27,32H28V33H27zM29,32H30V33H29zM30,32H31V33H30zM32,32H33V33H32zM33,32H34V33H33zM34,32H35V33H34zM2,33H3V34H2zM8,33H9V34H8zM12,33H13V34H12zM13,33H14V34H13zM14,33H15V34H14zM16,33H17V34H16zM17,33H18V34H17zM18,33H19V34H18zM21,33H22V34H21zM22,33H23V34H22zM24,33H25V34H24zM27,33H28V34H27zM28,33H29V34H28zM29,33H30V34H29zM30,33H31V34H30zM31,33H32V34H31zM32,33H33V34H32zM2,34H3V35H2zM3,34H4V35H3zM4,34H5V35H4zM5,34H6V35H5zM6,34H7V35H6zM7,34H8V35H7zM8,34H9V35H8zM10,34H11V35H10zM11,34H12V35H11zM14,34H15V35H14zM15,34H16V35H15zM18,34H19V35H18zM19,34H20V35H19zM21,34H22V35H21zM22,34H23V35H22zM24,34H25V35H24zM25,34H26V35H25zM26,34H27V35H26zM28,34H29V35H28zM29,34H30V35H29zM31,34H32V35H31zM33,34H34V35H33z" fill="#000" fill-rule="nonzero" stroke="none"/></svg>
+  </div>
+</section>
+
+<!-- FOOTER -->
+<footer>
+  <div style="display:flex;align-items:center;gap:9px">
+    <div class="nav-d" style="width:24px;height:24px;font-size:15px;border-radius:5px">D</div>
+    <span class="nav-word" style="font-size:14px">DEPART</span>
+  </div>
+  <span class="footer-note">plains-carpool.vercel.app &middot; India 2026</span>
+</footer>
+
+<script>
+const BC = [3,1,2,1,2,2,1,3,1,2,2,1,3,1,1,2,3,1,2,1,2,3,1,2,1,3,2,1,3,1];
+function mkBarcode(id, darkColor) {
+  const el = document.getElementById(id); if (!el) return;
+  BC.forEach((w,i) => {
+    const b = document.createElement('div');
+    Object.assign(b.style, { flex:w, background: i%2===0 ? darkColor : 'transparent', borderRadius:'1px' });
+    el.appendChild(b);
+  });
+}
+mkBarcode('hp-bc', '#C8A060');
+mkBarcode('parse-bc', 'rgba(240,112,32,0.5)');
+mkBarcode('full-bc', '#C8A060');
+
+const nav = document.getElementById('nav');
+window.addEventListener('scroll', () => nav.classList.toggle('scrolled', window.scrollY > 40), {passive:true});
+
+const io = new IntersectionObserver(entries => {
+  entries.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });
+}, { threshold: 0.1, rootMargin: '0px 0px -48px 0px' });
+document.querySelectorAll('.r').forEach(el => io.observe(el));
+
+async function shareDepart() {
+  const url = 'https://plains-carpool.vercel.app';
+  const title = 'Depart — Colleague Carpool';
+  const text = 'Type your commute. Find a colleague going the same way. Free Android app.';
+  if (navigator.share) {
+    try { await navigator.share({ title, text, url }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  navigator.clipboard.writeText(url).then(() => {
+    const btn = document.getElementById('heroShare');
+    const orig = btn.innerHTML;
+    btn.innerHTML = '✓ Copied';
+    setTimeout(() => { btn.innerHTML = orig; }, 2000);
+  }).catch(() => {});
+}
+</script>
+<script defer src="/_vercel/insights/script.js"></script>
+

@@ -12,12 +12,13 @@ import { scoreRouteMatch } from './lib/match.js';
 import { getRoute } from './lib/route.js';
 import * as db from './lib/db.js';
 import { startDailyMatchJob, runDailyMatchJob, runPreDepartureCheck } from './lib/cron.js';
-import { VAPID_PUBLIC_KEY, sendPush } from './lib/push.js';
+import { VAPID_PUBLIC_KEY, sendPush, sendExpoPush } from './lib/push.js';
 import { startEtaWatcher, checkEtasAndNotify, getRouteEtaMinutes, etaTimeStr } from './lib/eta.js';
 
 const app = express();
 app.use(express.json());
-app.use(express.static('public'));
+// extensions: ['html'] lets /app serve public/app.html, /download serve public/download.html etc.
+app.use(express.static('public', { extensions: ['html'] }));
 
 // During commute hours (IST 6–10am, 4–8pm), piggyback pre-departure check on any API call.
 // This gives "good enough" delivery on Vercel Hobby (which only allows daily crons) as long
@@ -87,19 +88,19 @@ app.post('/api/location/start', async (req, res, next) => { try {
       if (etaMin != null) etaStr = ` Arrives at ${etaTimeStr(etaMin)}.`;
     }
 
+    const msg = {
+      title: `${giverFirst} has left`,
+      body: `Your ride is on the way.${etaStr} Head to your pickup point.`,
+      tag: `departure-${profileId}`,
+      requireInteraction: true,
+      payload: { type: 'departure', giverProfileId: profileId },
+    };
     for (const sub of subs) {
-      const r = await sendPush(
-        { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
-        {
-          title: `${giverFirst} has left`,
-          body: `Your ride is on the way.${etaStr} Head to your pickup point.`,
-          tag: `departure-${profileId}`,
-          requireInteraction: true,
-          payload: { type: 'departure', giverProfileId: profileId },
-        }
-      );
+      const r = await sendPush({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, msg);
       if (!r.ok && r.status === 410) await db.deletePushSubscription(sub.endpoint);
     }
+    const expoTokens = await db.getExpoPushTokensForIdentity(t.taker_identity_id).catch(() => []);
+    for (const tok of expoTokens) await sendExpoPush(tok, msg).catch(() => {});
   }
 
   res.json({ ok: true });
@@ -269,17 +270,23 @@ async function matchAndNotify(stored) {
     const candidateView = {
       id: m.candidate.id, origin: m.candidate.origin, destination: m.candidate.destination,
       originPoint: m.candidate.originPoint, destPoint: m.candidate.destPoint,
+      time: m.candidate.time, days: m.candidate.days,
     };
     if (m.verdict === 'weak match') {
       await db.expireNotificationIfExists(stored.id, m.candidate.id);
       return { ...m, candidate: candidateView };
     }
     const bucket = m.timeGapMin != null ? Math.round(m.timeGapMin / 5) * 5 : 'null';
-    const { pickupPin } = await db.upsertNotificationIfChanged(stored.id, m.candidate.id, m.verdict, `${m.verdict}|${bucket}`, m.etaAtPickup);
+    const fingerprint = `${m.verdict}|${bucket}`;
+    const { pickupPin } = await db.upsertNotificationIfChanged(stored.id, m.candidate.id, m.verdict, fingerprint, m.etaAtPickup);
+    // Mirror — write the notification from the opposite side's perspective so the
+    // matched candidate's inbox reflects the new match without waiting for the cron.
+    await db.upsertNotificationIfChanged(m.candidate.id, stored.id, m.verdict, fingerprint, m.etaAtPickup).catch(() => {});
     if (stored.role === 'taker') {
       // The candidate is a giver — show their vehicle (to spot the car) and this
       // taker's own pickup PIN (theirs to read aloud, never the giver's to see).
       candidateView.vehicle = m.candidate.vehicle;
+      if (m.candidate.plate) candidateView.plate = m.candidate.plate;
       m.pickupPin = pickupPin;
     }
     return { ...m, candidate: candidateView };
@@ -337,7 +344,7 @@ app.post('/api/match', async (req, res, next) => { try {
 // a 4-digit pickup PIN the taker reads aloud and the giver enters to confirm boarding —
 // no phone numbers exchanged between two people who've never met.
 app.post('/api/submit', async (req, res, next) => { try {
-  const { text, role, region, overrides, contact } = req.body;
+  const { text, role, region, overrides, contact, vehicle, plate } = req.body;
   if (!text || !text.trim()) return res.status(400).json({ ok: false, error: 'text is required' });
   if (role !== 'taker' && role !== 'giver') return res.status(400).json({ ok: false, error: 'role must be "taker" or "giver"' });
   if (!contact?.phone) return res.status(400).json({ ok: false, error: 'contact.phone is required' });
@@ -408,6 +415,9 @@ app.post('/api/submit', async (req, res, next) => { try {
   // Persist — upsertProfile dedups on (identity, role, route_fingerprint), fixing the
   // confirmed real bug where repeated resubmissions of the same commute (paraphrased
   // differently) created multiple near-identical stored entries.
+  // vehicle + plate come from the mobile app's compose dock (giver-only fields)
+  if (vehicle) parsed.vehicle = vehicle;
+  if (plate) parsed.plate = plate;
   const stored = await db.upsertProfile(identity.id, { ...parsed, role }, { originPoint, destPoint, viaPoint }, reg);
 
   // Matching is asymmetric (taker's pickup/dropoff checked against the giver's route),
@@ -487,6 +497,15 @@ async function handlePreDepartureCheck(req, res, next) { try {
 }
 app.get('/api/admin/pre-departure-check', handlePreDepartureCheck);
 app.post('/api/admin/pre-departure-check', handlePreDepartureCheck);
+
+// POST { identityId, token } — store Expo push token for native mobile notifications.
+app.post('/api/push/expo-token', async (req, res, next) => { try {
+  const { identityId, token } = req.body;
+  if (!identityId || !token) return res.status(400).json({ ok: false, error: 'identityId and token required' });
+  await db.upsertExpoPushToken(identityId, token);
+  res.json({ ok: true });
+} catch (e) { next(e); } });
+
 
 // Express 4 does not catch rejected async handlers — one unhandled rejection kills the
 // whole process (happened live: an IPv6 EHOSTUNREACH from Nominatim took the server down).

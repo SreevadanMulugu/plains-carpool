@@ -5,7 +5,8 @@
   "routes": [
     { "src": "/(.*)", "dest": "server.js" }
   ],
+  "alias": ["plains-carpool.vercel.app"],
   "crons": [
-    { "path": "/api/admin/run-daily-match", "schedule": "0 6 * * *" }
+    { "path": "/api/admin/run-daily-match", "schedule": "30 0 * * *" }
   ]
 }

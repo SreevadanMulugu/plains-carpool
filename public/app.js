@@ -16,10 +16,13 @@ if (getContact()) {
 }
 
 document.getElementById('saveContact').addEventListener('click', () => {
-  const name  = document.getElementById('name').value.trim();
-  const phone = document.getElementById('phone').value.trim();
-  if (!phone) return;
-  localStorage.setItem('pc_contact', JSON.stringify({ name, phone }));
+  const name = document.getElementById('name').value.trim() || 'You';
+  let anonId = localStorage.getItem('pc_anon_id');
+  if (!anonId) {
+    anonId = (crypto.randomUUID?.() ?? (Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2) + Date.now().toString(36)));
+    localStorage.setItem('pc_anon_id', anonId);
+  }
+  localStorage.setItem('pc_contact', JSON.stringify({ name, phone: anonId }));
   onboardingEl.style.display = 'none';
   appEl.hidden = false;
   checkInbox();
@@ -222,8 +225,30 @@ async function showRoutePreview({ originPoint, destPoint, routeCoordinates }) {
 
 // ── Region ───────────────────────────────────────────────────────────────────
 const regionEl = document.getElementById('region');
-regionEl.value = localStorage.getItem('pc_region') || 'Hyderabad, Telangana, India';
+regionEl.value = localStorage.getItem('pc_region') || '';
 regionEl.addEventListener('change', () => localStorage.setItem('pc_region', regionEl.value.trim()));
+
+// Auto-detect city via geolocation + reverse geocode if no saved region
+if (!localStorage.getItem('pc_region') && navigator.geolocation) {
+  navigator.geolocation.getCurrentPosition(async pos => {
+    try {
+      const cfg = await fetch('/api/config').then(r => r.json());
+      if (!cfg.googleMapsKey) return;
+      const { latitude: lat, longitude: lon } = pos.coords;
+      const res = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lon}&result_type=locality|administrative_area_level_2&key=${cfg.googleMapsKey}`);
+      const data = await res.json();
+      if (data.status !== 'OK' || !data.results?.[0]) return;
+      const comps = data.results[0].address_components;
+      const city = (comps.find(c => c.types.includes('locality')) || comps.find(c => c.types.includes('administrative_area_level_2')))?.long_name;
+      const state = comps.find(c => c.types.includes('administrative_area_level_1'))?.long_name;
+      if (city && state) {
+        const region = `${city}, ${state}, India`;
+        regionEl.value = region;
+        localStorage.setItem('pc_region', region);
+      }
+    } catch {}
+  }, () => {}, { timeout: 6000, maximumAge: 3600000 });
+}
 
 // ── Role toggle ───────────────────────────────────────────────────────────────
 document.querySelectorAll('.toggle-opt').forEach(btn => {
@@ -696,7 +721,7 @@ function startDemoMode() {
 
   // Pre-fill as giver
   document.querySelector('.toggle-opt[data-role="giver"]').click();
-  boxEl.value = 'leaving gachibowli at 9:00 AM for hitech city';
+  boxEl.value = 'leaving Koramangala at 9:00 AM for Whitefield';
   boxEl.dispatchEvent(new Event('input'));
 
   runDemoScript();
@@ -922,6 +947,19 @@ document.getElementById('theme-toggle').addEventListener('click', () => {
   const next = current === 'dark' ? 'light' : 'dark';
   applyTheme(next);
   localStorage.setItem('pc_theme', next);
+});
+
+// ── Share ─────────────────────────────────────────────────────────────────────
+document.getElementById('app-share-btn').addEventListener('click', async () => {
+  const url = 'https://plains-carpool.vercel.app/download';
+  const title = 'Depart — Colleague Carpool';
+  const text = 'Type your commute. Find a colleague going the same way. Free Android app.';
+  if (navigator.share) {
+    try { await navigator.share({ title, text, url }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  navigator.clipboard.writeText(url).then(() => {
+    showToast('Link copied — share with colleagues');
+  }).catch(() => showToast('plains-carpool.vercel.app/download'));
 });
 
 // ── Init ──────────────────────────────────────────────────────────────────────
