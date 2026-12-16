@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import { timingSafeEqual } from 'node:crypto';
 // The actual fix for gemma4's core unreliability lives inside parseCommuteWithOpenAITools
 // itself now, not here: it's a hard, code-enforced rule (zero tool calls made + a place
 // claimed = untrusted, auto-escalate to Maps grounding) rather than a keyword guess about
@@ -14,11 +15,78 @@ import * as db from './lib/db.js';
 import { startDailyMatchJob, runDailyMatchJob, runPreDepartureCheck } from './lib/cron.js';
 import { VAPID_PUBLIC_KEY, sendPush, sendExpoPush } from './lib/push.js';
 import { startEtaWatcher, checkEtasAndNotify, getRouteEtaMinutes, etaTimeStr } from './lib/eta.js';
+import { installFetchTimeout } from './lib/http.js';
+
+// Every outbound call gets a hard timeout so one slow upstream can't exhaust the
+// serverless function budget.
+installFetchTimeout();
 
 const app = express();
 app.use(express.json());
 // extensions: ['html'] lets /app serve public/app.html, /download serve public/download.html etc.
 app.use(express.static('public', { extensions: ['html'] }));
+
+// ---------- Access control ----------
+// Identity sessions: the client holds a random token (localStorage) and sends it
+// as `Authorization: Bearer <token>` together with `X-Identity-Id`. Only a hash of
+// the token is stored server-side, so the identity id alone grants nothing.
+function bearerToken(req) {
+  const h = req.get('authorization') || '';
+  const m = h.match(/^Bearer\s+(.+)$/i);
+  return m ? m[1].trim() : null;
+}
+
+function requestedIdentityId(req) {
+  return req.get('x-identity-id') || req.body?.identityId || req.query?.identityId || null;
+}
+
+function safeEqual(a, b) {
+  const ab = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  return ab.length === bb.length && timingSafeEqual(ab, bb);
+}
+
+// Resolves the caller's identity from headers, or null.
+async function authenticateIdentity(req) {
+  const identityId = requestedIdentityId(req);
+  if (!identityId) return null;
+  const identity = await db.getIdentityById(identityId);
+  if (!identity || !db.verifyIdentitySecret(identity, bearerToken(req))) return null;
+  return identity;
+}
+
+async function requireIdentity(req, res, next) {
+  try {
+    const identity = await authenticateIdentity(req);
+    if (!identity) return res.status(401).json({ ok: false, error: 'sign-in required' });
+    req.identity = identity;
+    next();
+  } catch (e) { next(e); }
+}
+
+async function requireProfileOwnership(req, res, profileId) {
+  if (!profileId) { res.status(400).json({ ok: false, error: 'profileId required' }); return false; }
+  const owned = await db.profileBelongsToIdentity(profileId, req.identity.id);
+  if (!owned) { res.status(403).json({ ok: false, error: 'not your profile' }); return false; }
+  return true;
+}
+
+// Best-effort fixed-window limiter (per serverless instance; a real deployment
+// should put this in front of the API at the edge as well).
+const rateBuckets = new Map();
+function rateLimit({ windowMs = 60_000, max = 120 } = {}) {
+  return (req, res, next) => {
+    const now = Date.now();
+    const key = `${req.ip}|${req.path}|${Math.floor(now / windowMs)}`;
+    const count = (rateBuckets.get(key) || 0) + 1;
+    rateBuckets.set(key, count);
+    if (rateBuckets.size > 10_000) rateBuckets.clear();
+    if (count > max) return res.status(429).json({ ok: false, error: 'too many requests, slow down' });
+    next();
+  };
+}
+
+app.use('/api', rateLimit({ max: 240 }));
 
 // During commute hours (IST 6–10am, 4–8pm), piggyback pre-departure check on any API call.
 // This gives "good enough" delivery on Vercel Hobby (which only allows daily crons) as long
@@ -43,15 +111,33 @@ app.get('/api/config', (req, res) => {
   });
 });
 
+// POST /api/session { identityId } -> returns/validates the device's session token.
+// Legacy devices (identity exists, no secret yet) claim one on first call; after
+// that the token is required for every identity-scoped endpoint.
+app.post('/api/session', async (req, res, next) => { try {
+  const { identityId } = req.body || {};
+  if (!identityId) return res.status(400).json({ ok: false, error: 'identityId required' });
+  const identity = await db.getIdentityById(identityId);
+  if (!identity) return res.status(404).json({ ok: false, error: 'unknown account' });
+  if (identity.secret_hash) {
+    if (!db.verifyIdentitySecret(identity, bearerToken(req))) return res.status(401).json({ ok: false, error: 'invalid session' });
+    return res.json({ ok: true, identityId: identity.id, name: identity.name });
+  }
+  const fresh = await db.issueIdentitySecret(identity.id);
+  if (!fresh) return res.status(409).json({ ok: false, error: 'session claim conflict, retry' });
+  res.json({ ok: true, identityId: identity.id, name: identity.name, sessionToken: fresh });
+  } catch (e) { next(e); }
+});
+
 // POST { identityId, subscription: { endpoint, keys: { p256dh, auth } } }
 // Called once by the frontend after the user grants push permission.
-app.post('/api/push/subscribe', async (req, res, next) => { try {
-  const { identityId, subscription } = req.body;
-  if (!identityId || !subscription?.endpoint) {
-    return res.status(400).json({ ok: false, error: 'identityId and subscription.endpoint are required' });
+app.post('/api/push/subscribe', requireIdentity, async (req, res, next) => { try {
+  const { subscription } = req.body;
+  if (!subscription?.endpoint) {
+    return res.status(400).json({ ok: false, error: 'subscription.endpoint is required' });
   }
   await db.upsertPushSubscription(
-    identityId, subscription.endpoint,
+    req.identity.id, subscription.endpoint,
     subscription.keys?.p256dh, subscription.keys?.auth
   );
   res.json({ ok: true });
@@ -62,9 +148,9 @@ app.post('/api/push/subscribe', async (req, res, next) => { try {
 // Immediately notifies all matched takers: "Your ride is starting, ETA: HH:MM" — using the
 // pre-computed etaAtPickup from match scoring, NOT a live Routes API call. The live ETA
 // (Routes API) only kicks in when the giver is actually close to the pickup (eta.js watcher).
-app.post('/api/location/start', async (req, res, next) => { try {
+app.post('/api/location/start', requireIdentity, async (req, res, next) => { try {
   const { profileId, lat, lon } = req.body;
-  if (!profileId) return res.status(400).json({ ok: false, error: 'profileId is required' });
+  if (!(await requireProfileOwnership(req, res, profileId))) return;
   const profile = await db.getProfile(profileId);
   if (!profile || profile.role !== 'giver') {
     return res.status(400).json({ ok: false, error: 'profileId must belong to an active giver profile' });
@@ -110,10 +196,14 @@ app.post('/api/location/start', async (req, res, next) => { try {
 // POST { profileId, lat, lon } — giver app posts every 30s.
 // Each update triggers an immediate ETA check so the notification fires as soon as the
 // threshold is crossed rather than waiting for the next polling interval.
-app.post('/api/location/update', async (req, res, next) => { try {
+app.post('/api/location/update', requireIdentity, async (req, res, next) => { try {
   const { profileId, lat, lon } = req.body;
-  if (!profileId || lat == null || lon == null) {
+  if (lat == null || lon == null) {
     return res.status(400).json({ ok: false, error: 'profileId, lat, and lon are required' });
+  }
+  if (!(await requireProfileOwnership(req, res, profileId))) return;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+    return res.status(400).json({ ok: false, error: 'invalid coordinates' });
   }
   await db.upsertLiveLocation(profileId, lat, lon);
   // Fire ETA check immediately on each location update — don't wait for the interval timer.
@@ -123,21 +213,19 @@ app.post('/api/location/update', async (req, res, next) => { try {
 });
 
 // POST { profileId } — giver taps "Stop Sharing" or trip is estimated complete.
-app.post('/api/location/stop', async (req, res, next) => { try {
+app.post('/api/location/stop', requireIdentity, async (req, res, next) => { try {
   const { profileId } = req.body;
-  if (!profileId) return res.status(400).json({ ok: false, error: 'profileId is required' });
+  if (!(await requireProfileOwnership(req, res, profileId))) return;
   await db.stopLiveLocation(profileId);
   res.json({ ok: true });
   } catch (e) { next(e); }
 });
 
-// GET /api/inbox?phone=... → unseen match updates for this identity, so a recurring
+// GET /api/inbox → unseen match updates for the signed-in identity, so a recurring
 // commuter sees "what changed" the next time they open the app instead of needing any
 // real push/SMS/email transport (deliberately not built — see lib/cron.js/plan notes).
-app.get('/api/inbox', async (req, res, next) => { try {
-  const { phone } = req.query;
-  if (!phone) return res.status(400).json({ ok: false, error: 'phone is required' });
-  const identity = await db.getOrCreateIdentity(phone);
+app.get('/api/inbox', requireIdentity, async (req, res, next) => { try {
+  const identity = req.identity;
 
   // User-controlled refresh: opening the inbox re-scores this identity's own active
   // profile(s) right now, rather than only ever reflecting the last nightly cron pass —
@@ -158,19 +246,20 @@ app.get('/api/inbox', async (req, res, next) => { try {
 });
 
 // POST { ids: [...] } → mark notifications as seen once the user has opened the inbox.
-app.post('/api/inbox/ack', async (req, res, next) => { try {
+app.post('/api/inbox/ack', requireIdentity, async (req, res, next) => { try {
   const { ids } = req.body;
   if (!Array.isArray(ids)) return res.status(400).json({ ok: false, error: 'ids must be an array' });
-  await db.ackNotifications(ids);
+  await db.ackNotifications(ids, req.identity.id);
   res.json({ ok: true });
   } catch (e) { next(e); }
 });
 
 // POST { takerProfileId, giverProfileId } — taker picks this giver from their options.
 // Marks the match as explicitly chosen; giver's departure push will prioritise confirmed takers.
-app.post('/api/match/taker-confirm', async (req, res, next) => { try {
+app.post('/api/match/taker-confirm', requireIdentity, async (req, res, next) => { try {
   const { takerProfileId, giverProfileId } = req.body;
-  if (!takerProfileId || !giverProfileId) return res.status(400).json({ ok: false, error: 'takerProfileId and giverProfileId required' });
+  if (!giverProfileId) return res.status(400).json({ ok: false, error: 'takerProfileId and giverProfileId required' });
+  if (!(await requireProfileOwnership(req, res, takerProfileId))) return;
   await db.takerConfirmMatch(takerProfileId, giverProfileId);
   res.json({ ok: true });
   } catch (e) { next(e); }
@@ -178,9 +267,10 @@ app.post('/api/match/taker-confirm', async (req, res, next) => { try {
 
 // POST { takerProfileId, giverProfileId } — taker doesn't want this match.
 // Removes it; re-runs matching so the next best giver surfaces in the next inbox load.
-app.post('/api/match/taker-skip', async (req, res, next) => { try {
+app.post('/api/match/taker-skip', requireIdentity, async (req, res, next) => { try {
   const { takerProfileId, giverProfileId } = req.body;
-  if (!takerProfileId || !giverProfileId) return res.status(400).json({ ok: false, error: 'takerProfileId and giverProfileId required' });
+  if (!giverProfileId) return res.status(400).json({ ok: false, error: 'takerProfileId and giverProfileId required' });
+  if (!(await requireProfileOwnership(req, res, takerProfileId))) return;
   await db.takerSkipMatch(takerProfileId, giverProfileId);
   // Re-run matching for this taker profile so the inbox immediately shows the next option
   const profile = await db.getProfile(takerProfileId);
@@ -303,7 +393,7 @@ async function matchAndNotify(stored) {
 const MATCH_REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
 
 // POST { text } → parsed commute + resolved coordinates
-app.post('/api/parse', async (req, res, next) => { try {
+app.post('/api/parse', rateLimit({ max: 20 }), async (req, res, next) => { try {
   const { text, region } = req.body;
   if (!text || !text.trim()) return res.status(400).json({ ok: false, error: 'text is required' });
   const reg = (region && region.trim()) || 'Hyderabad, Telangana, India';
@@ -343,7 +433,7 @@ app.post('/api/match', async (req, res, next) => { try {
 // matched counterpart. What IS shown, Uber-style: the giver's vehicle description, and
 // a 4-digit pickup PIN the taker reads aloud and the giver enters to confirm boarding —
 // no phone numbers exchanged between two people who've never met.
-app.post('/api/submit', async (req, res, next) => { try {
+app.post('/api/submit', rateLimit({ max: 20 }), async (req, res, next) => { try {
   const { text, role, region, overrides, contact, vehicle, plate } = req.body;
   if (!text || !text.trim()) return res.status(400).json({ ok: false, error: 'text is required' });
   if (role !== 'taker' && role !== 'giver') return res.status(400).json({ ok: false, error: 'role must be "taker" or "giver"' });
@@ -352,6 +442,12 @@ app.post('/api/submit', async (req, res, next) => { try {
 
   const identity = await db.getOrCreateIdentity(contact.phone, contact.name);
   if (!identity) return res.status(400).json({ ok: false, error: 'invalid phone number' });
+
+  // Returning device: the token is required. The client claims one through
+  // POST /api/session, so a failed submit can never lock the device out.
+  if (identity.secret_hash && !db.verifyIdentitySecret(identity, bearerToken(req))) {
+    return res.status(401).json({ ok: false, error: 'sign-in required' });
+  }
 
   const parsed = await parseCommuteWithTools(text, reg);
   if (!parsed.ok) return res.status(502).json(parsed);
@@ -429,14 +525,14 @@ app.post('/api/submit', async (req, res, next) => { try {
   // so a routing failure here shouldn't fail the whole submit.
   const ownRoute = await getRoute(profile.originPoint, profile.destPoint).catch(() => null);
 
-  res.json({ ok: true, parsed: { ...profile, id: stored.id }, matches, routeCoordinates: ownRoute?.coordinates ?? null });
+  res.json({ ok: true, identityId: identity.id, parsed: { ...profile, id: stored.id }, matches, routeCoordinates: ownRoute?.coordinates ?? null });
   } catch (e) { next(e); }
 });
 
 // GET /api/giver/pickups?profileId=X → taker pickup coords for the giver's live map
-app.get('/api/giver/pickups', async (req, res, next) => { try {
+app.get('/api/giver/pickups', requireIdentity, async (req, res, next) => { try {
   const { profileId } = req.query;
-  if (!profileId) return res.status(400).json({ ok: false, error: 'profileId required' });
+  if (!(await requireProfileOwnership(req, res, profileId))) return;
   const takers = await db.getMatchedTakersForGiver(profileId);
   res.json({
     ok: true,
@@ -454,11 +550,12 @@ app.get('/api/giver/pickups', async (req, res, next) => { try {
 // POST { giverProfileId, takerProfileId } → one-tap boarding confirmation for colleague carpool.
 // No PIN required — known colleagues in a trusted pool don't need to verify each other
 // like strangers on Uber. If a PIN IS provided (future use / edge case), still validate it.
-app.post('/api/confirm-pickup', async (req, res, next) => { try {
+app.post('/api/confirm-pickup', requireIdentity, async (req, res, next) => { try {
   const { giverProfileId, takerProfileId, pin } = req.body;
-  if (!giverProfileId || !takerProfileId) {
+  if (!takerProfileId) {
     return res.status(400).json({ ok: false, error: 'giverProfileId and takerProfileId are required' });
   }
+  if (!(await requireProfileOwnership(req, res, giverProfileId))) return;
   const result = await db.confirmPickup(giverProfileId, takerProfileId, pin ?? null);
   res.json(result);
   } catch (e) { next(e); }
@@ -466,15 +563,17 @@ app.post('/api/confirm-pickup', async (req, res, next) => { try {
 
 // Daily re-match trigger. On Vercel this is what vercel.json's cron config actually
 // calls (Vercel Cron sends a GET request with `Authorization: Bearer <CRON_SECRET>`);
-// POST + X-Admin-Token is kept for local manual testing. Neither is real access
-// control beyond that shared secret — the whole app has no other endpoint auth yet,
-// an accepted risk while this stays inside a small trusted group.
+// POST + X-Admin-Token is kept for local manual testing. Fails CLOSED: if no secret is
+// configured in the environment, the endpoint is disabled rather than open.
+function adminAuthorized(req) {
+  const provided = bearerToken(req) || req.get('x-admin-token') || '';
+  if (!provided) return false;
+  const secrets = [process.env.CRON_SECRET, process.env.ADMIN_TOKEN].filter(Boolean);
+  return secrets.some(s => safeEqual(s, provided));
+}
+
 async function handleDailyMatchTrigger(req, res, next) { try {
-  const cronAuthOk = process.env.CRON_SECRET && req.headers['authorization'] === `Bearer ${process.env.CRON_SECRET}`;
-  const adminAuthOk = process.env.ADMIN_TOKEN && req.headers['x-admin-token'] === process.env.ADMIN_TOKEN;
-  if ((process.env.CRON_SECRET || process.env.ADMIN_TOKEN) && !cronAuthOk && !adminAuthOk) {
-    return res.status(403).json({ ok: false, error: 'forbidden' });
-  }
+  if (!adminAuthorized(req)) return res.status(403).json({ ok: false, error: 'forbidden' });
   const result = await runDailyMatchJob();
   res.json({ ok: true, ...result });
   } catch (e) { next(e); }
@@ -486,11 +585,7 @@ app.post('/api/admin/run-daily-match', handleDailyMatchTrigger);
 // Only does meaningful work for givers whose scheduled time is ~5 min away; all other
 // calls are a cheap SELECT that returns immediately with no push sent.
 async function handlePreDepartureCheck(req, res, next) { try {
-  const cronAuthOk = process.env.CRON_SECRET && req.headers['authorization'] === `Bearer ${process.env.CRON_SECRET}`;
-  const adminAuthOk = process.env.ADMIN_TOKEN && req.headers['x-admin-token'] === process.env.ADMIN_TOKEN;
-  if ((process.env.CRON_SECRET || process.env.ADMIN_TOKEN) && !cronAuthOk && !adminAuthOk) {
-    return res.status(403).json({ ok: false, error: 'forbidden' });
-  }
+  if (!adminAuthorized(req)) return res.status(403).json({ ok: false, error: 'forbidden' });
   await runPreDepartureCheck();
   res.json({ ok: true });
   } catch (e) { next(e); }
@@ -499,10 +594,10 @@ app.get('/api/admin/pre-departure-check', handlePreDepartureCheck);
 app.post('/api/admin/pre-departure-check', handlePreDepartureCheck);
 
 // POST { identityId, token } — store Expo push token for native mobile notifications.
-app.post('/api/push/expo-token', async (req, res, next) => { try {
-  const { identityId, token } = req.body;
-  if (!identityId || !token) return res.status(400).json({ ok: false, error: 'identityId and token required' });
-  await db.upsertExpoPushToken(identityId, token);
+app.post('/api/push/expo-token', requireIdentity, async (req, res, next) => { try {
+  const { token } = req.body;
+  if (!token) return res.status(400).json({ ok: false, error: 'token required' });
+  await db.upsertExpoPushToken(req.identity.id, token);
   res.json({ ok: true });
 } catch (e) { next(e); } });
 
@@ -510,8 +605,9 @@ app.post('/api/push/expo-token', async (req, res, next) => { try {
 // Express 4 does not catch rejected async handlers — one unhandled rejection kills the
 // whole process (happened live: an IPv6 EHOSTUNREACH from Nominatim took the server down).
 app.use((err, req, res, next) => {
+  // Log details server-side; never echo internals (or upstream provider text) to clients.
   console.error('[handler error]', err);
-  res.status(500).json({ ok: false, error: 'internal: ' + (err?.message || 'unknown') });
+  res.status(500).json({ ok: false, error: 'internal server error' });
 });
 
 process.on('unhandledRejection', err => console.error('[unhandled rejection]', err));

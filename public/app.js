@@ -1,30 +1,80 @@
 let role = 'taker';
 let lastText = '';
 
-// ── Identity ─────────────────────────────────────────────────────────────────
-function getContact() {
-  const raw = localStorage.getItem('pc_contact');
-  return raw ? JSON.parse(raw) : null;
+// ── Storage / session ────────────────────────────────────────────────────────
+function readJson(key) {
+  try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { localStorage.removeItem(key); return null; }
+}
+
+function getContact() { return readJson('pc_contact'); }
+
+function getSession() {
+  const identityId = localStorage.getItem('pc_identity_id');
+  const token = localStorage.getItem('pc_session_token');
+  return identityId && token ? { identityId, token } : null;
+}
+
+function storeSession(identityId, token) {
+  if (identityId) localStorage.setItem('pc_identity_id', identityId);
+  if (token) localStorage.setItem('pc_session_token', token);
+}
+
+function authHeaders(extra) {
+  const s = getSession();
+  return {
+    ...(extra || {}),
+    ...(s ? { Authorization: `Bearer ${s.token}`, 'X-Identity-Id': s.identityId } : {}),
+  };
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
+function newAnonId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Claims a session token for a device that has an identity but no token yet
+// (first run after the token model shipped). No-op once a token exists.
+async function claimSession() {
+  const identityId = localStorage.getItem('pc_identity_id');
+  if (!identityId || getSession()) return;
+  try {
+    const res = await fetch('/api/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identityId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data.sessionToken) storeSession(data.identityId, data.sessionToken);
+  } catch {}
 }
 
 const onboardingEl = document.getElementById('onboarding');
 const appEl = document.getElementById('app');
 
 if (getContact()) {
-  onboardingEl.style.display = 'none';
-  appEl.hidden = false;
+  if (onboardingEl) onboardingEl.style.display = 'none';
+  if (appEl) appEl.hidden = false;
 }
 
-document.getElementById('saveContact').addEventListener('click', () => {
-  const name = document.getElementById('name').value.trim() || 'You';
+document.getElementById('saveContact')?.addEventListener('click', async () => {
+  const name = document.getElementById('name')?.value.trim() || 'You';
   let anonId = localStorage.getItem('pc_anon_id');
   if (!anonId) {
-    anonId = (crypto.randomUUID?.() ?? (Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2) + Date.now().toString(36)));
+    anonId = newAnonId();
     localStorage.setItem('pc_anon_id', anonId);
   }
   localStorage.setItem('pc_contact', JSON.stringify({ name, phone: anonId }));
-  onboardingEl.style.display = 'none';
-  appEl.hidden = false;
+  if (onboardingEl) onboardingEl.style.display = 'none';
+  if (appEl) appEl.hidden = false;
+  await claimSession();
   checkInbox();
   setTimeout(() => ensurePushRegistered(), 500);
 });
@@ -54,57 +104,82 @@ function showToast(title, body, type = 'info', duration = 4500) {
   if (!container) return;
   const t = document.createElement('div');
   t.className = `toast toast-${type}`;
-  t.innerHTML = body
-    ? `<div class="toast-title">${title}</div><div style="color:var(--ink-mid)">${body}</div>`
-    : `<div class="toast-title">${title}</div>`;
+  t.setAttribute('role', 'status');
+  const titleEl = document.createElement('div');
+  titleEl.className = 'toast-title';
+  titleEl.textContent = title;
+  t.appendChild(titleEl);
+  if (body) {
+    const bodyEl = document.createElement('div');
+    bodyEl.style.color = 'var(--ink-mid)';
+    bodyEl.textContent = body;
+    t.appendChild(bodyEl);
+  }
   container.appendChild(t);
   requestAnimationFrame(() => requestAnimationFrame(() => t.classList.add('toast-in')));
   setTimeout(() => {
     t.classList.add('toast-out');
     t.addEventListener('transitionend', () => t.remove(), { once: true });
+    setTimeout(() => t.remove(), 1500); // fallback if transitionend never fires
   }, duration);
 }
 
 // ── Inbox ────────────────────────────────────────────────────────────────────
+let inboxInFlight = null;
+
 async function checkInbox() {
   const contact = getContact();
-  if (!contact) return;
-  const res = await fetch(`/api/inbox?phone=${encodeURIComponent(contact.phone)}`);
-  const data = await res.json();
-
-  if (data.identityId) {
-    localStorage.setItem('pc_identity_id', data.identityId);
-    registerPush(data.identityId);
-  }
-
   const inboxEl = document.getElementById('inbox');
-  if (!data.ok || !data.notifications.length) { inboxEl.innerHTML = ''; return; }
+  if (!contact || !inboxEl) return;
+  if (inboxInFlight) return inboxInFlight;
 
-  const newCount   = data.notifications.filter(m => m.isNew).length;
-  const totalCount = data.notifications.length;
-  const label = newCount > 0
-    ? `${newCount} new match${newCount > 1 ? 'es' : ''}`
-    : `${totalCount} match${totalCount > 1 ? 'es' : ''}`;
+  inboxInFlight = (async () => {
+    if (!getSession()) await claimSession();
+    if (!getSession()) return;
 
-  inboxEl.innerHTML = `
-    <div class="result-card strong-card pc-card-in" style="cursor:pointer">
-      <div style="display:flex;align-items:center;justify-content:space-between">
-        <span class="badge badge-strong">${label}</span>
-        <span style="font-size:12px;color:var(--ink-soft)">tap to view</span>
-      </div>
-    </div>`;
-  inboxEl.querySelector('.result-card').addEventListener('click', () => {
-    showMatchOptions(data.notifications, getContact());
-    fetch('/api/inbox/ack', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids: data.notifications.filter(m => m.isNew).map(m => m.id) }),
-    }).catch(() => {});
-    inboxEl.innerHTML = '';
-  });
+    let data;
+    try {
+      const res = await fetch('/api/inbox', { headers: authHeaders() });
+      if (!res.ok) return;
+      data = await res.json();
+    } catch { return; }
+
+    if (data.identityId) {
+      localStorage.setItem('pc_identity_id', data.identityId);
+      registerPush(data.identityId);
+    }
+
+    const notifications = Array.isArray(data.notifications) ? data.notifications : [];
+    if (!data.ok || !notifications.length) { inboxEl.innerHTML = ''; return; }
+
+    const newCount   = notifications.filter(m => m.isNew).length;
+    const totalCount = notifications.length;
+    const label = newCount > 0
+      ? `${newCount} new match${newCount > 1 ? 'es' : ''}`
+      : `${totalCount} match${totalCount > 1 ? 'es' : ''}`;
+
+    inboxEl.innerHTML = `
+      <div class="result-card strong-card pc-card-in" style="cursor:pointer">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <span class="badge badge-strong">${escapeHtml(label)}</span>
+          <span style="font-size:12px;color:var(--ink-soft)">tap to view</span>
+        </div>
+      </div>`;
+    inboxEl.querySelector('.result-card').addEventListener('click', () => {
+      showMatchOptions(notifications, getContact());
+      fetch('/api/inbox/ack', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ ids: notifications.filter(m => m.isNew).map(m => m.id) }),
+      }).catch(() => {});
+      inboxEl.innerHTML = '';
+    });
+  })();
+
+  try { return await inboxInFlight; } finally { inboxInFlight = null; }
 }
 
-if (getContact()) checkInbox();
+if (getContact()) claimSession().then(checkInbox);
 
 // ── Match options (taker picks from all scored matches) ───────────────────────
 function showMatchOptions(notifications, contact) {
@@ -119,25 +194,25 @@ function showMatchOptions(notifications, contact) {
     return `
       <div class="result-card ${borderCls} ${confirmed ? 'confirmed-card' : ''}" data-idx="${i}">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:2px">
-          <span class="badge ${badgeCls}">${m.verdict}</span>
+          <span class="badge ${badgeCls}">${escapeHtml(m.verdict)}</span>
           ${confirmed ? '<span class="badge badge-strong">confirmed ✓</span>' : ''}
         </div>
         <div class="route-ribbon">
           <span class="r-dot r-dot-origin"></span>
-          <span class="r-place-name">${m.candidate?.origin ?? '?'}</span>
+          <span class="r-place-name">${escapeHtml(m.candidate?.origin ?? '?')}</span>
           <span class="r-line"><span class="r-line-fill"></span></span>
-          <span class="r-place-name">${m.candidate?.destination ?? '?'}</span>
+          <span class="r-place-name">${escapeHtml(m.candidate?.destination ?? '?')}</span>
           <span class="r-dot r-dot-dest"></span>
         </div>
         <div class="card-meta">
-          ${m.candidate?.firstName ? `<div class="meta-row"><span class="meta-label">Driver</span><span class="meta-value">${m.candidate.firstName}</span></div>` : ''}
-          ${m.vehicle ? `<div class="meta-row"><span class="meta-label">Look for</span><span class="meta-value">${m.vehicle}</span></div>` : ''}
-          ${m.pickupEtaTime ? `<div class="meta-row"><span class="meta-label">Pickup at</span><span class="meta-value" style="font-variant-numeric:tabular-nums;font-weight:700">${m.pickupEtaTime}</span></div>` : ''}
+          ${m.candidate?.firstName ? `<div class="meta-row"><span class="meta-label">Driver</span><span class="meta-value">${escapeHtml(m.candidate.firstName)}</span></div>` : ''}
+          ${m.vehicle ? `<div class="meta-row"><span class="meta-label">Look for</span><span class="meta-value">${escapeHtml(m.vehicle)}</span></div>` : ''}
+          ${m.pickupEtaTime ? `<div class="meta-row"><span class="meta-label">Pickup at</span><span class="meta-value" style="font-variant-numeric:tabular-nums;font-weight:700">${escapeHtml(m.pickupEtaTime)}</span></div>` : ''}
         </div>
         ${!confirmed ? `
         <div class="btn-row">
-          <button class="btn btn-confirm confirm-match-btn" data-profile-id="${m.profileId}" data-matched-id="${m.matchedProfileId}">Confirm ride</button>
-          <button class="btn btn-skip skip-match-btn" data-profile-id="${m.profileId}" data-matched-id="${m.matchedProfileId}">Skip</button>
+          <button class="btn btn-confirm confirm-match-btn" data-profile-id="${escapeHtml(m.profileId)}" data-matched-id="${escapeHtml(m.matchedProfileId)}">Confirm ride</button>
+          <button class="btn btn-skip skip-match-btn" data-profile-id="${escapeHtml(m.profileId)}" data-matched-id="${escapeHtml(m.matchedProfileId)}">Skip</button>
         </div>` : `
         <div style="margin-top:8px;font-size:12px;color:var(--ink-soft)">You'll get GPS updates when your driver leaves.</div>`}
       </div>`;
@@ -148,29 +223,41 @@ function showMatchOptions(notifications, contact) {
   out.querySelectorAll('.confirm-match-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
       btn.disabled = true; btn.textContent = 'Confirming…';
-      await fetch('/api/match/taker-confirm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ takerProfileId: btn.dataset.profileId, giverProfileId: btn.dataset.matchedId }),
-      });
-      checkInbox();
-      out.innerHTML = `<div class="result-card strong-card pc-card-in">
-        <span class="badge badge-strong">Confirmed ✓</span>
-        <div style="margin-top:8px;font-size:13px;color:var(--ink-soft)">You'll get GPS updates when your driver leaves.</div>
-      </div>`;
+      try {
+        const res = await fetch('/api/match/taker-confirm', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ takerProfileId: btn.dataset.profileId, giverProfileId: btn.dataset.matchedId }),
+        });
+        if (!res.ok) throw new Error('confirm failed');
+        out.innerHTML = `<div class="result-card strong-card pc-card-in">
+          <span class="badge badge-strong">Confirmed ✓</span>
+          <div style="margin-top:8px;font-size:13px;color:var(--ink-soft)">You'll get GPS updates when your driver leaves.</div>
+        </div>`;
+        checkInbox();
+      } catch {
+        btn.disabled = false; btn.textContent = 'Confirm ride';
+        showToast('Could not confirm', 'Check your connection and try again.', 'alert');
+      }
     });
   });
 
   out.querySelectorAll('.skip-match-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
       btn.disabled = true; btn.textContent = '…';
-      await fetch('/api/match/taker-skip', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ takerProfileId: btn.dataset.profileId, giverProfileId: btn.dataset.matchedId }),
-      });
-      btn.closest('.result-card').style.opacity = '0.3';
-      setTimeout(() => checkInbox(), 800);
+      try {
+        const res = await fetch('/api/match/taker-skip', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ takerProfileId: btn.dataset.profileId, giverProfileId: btn.dataset.matchedId }),
+        });
+        if (!res.ok) throw new Error('skip failed');
+        btn.closest('.result-card').style.opacity = '0.3';
+        setTimeout(() => checkInbox(), 800);
+      } catch {
+        btn.disabled = false; btn.textContent = 'Skip';
+        showToast('Could not skip', 'Check your connection and try again.', 'alert');
+      }
     });
   });
 }
@@ -184,10 +271,13 @@ function loadGoogleMaps() {
     return new Promise((resolve, reject) => {
       window.__pcMapsReady = resolve;
       const s = document.createElement('script');
-      s.src = `https://maps.googleapis.com/maps/api/js?key=${cfg.googleMapsKey}&loading=async&callback=__pcMapsReady`;
+      s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(cfg.googleMapsKey)}&loading=async&callback=__pcMapsReady`;
       s.async = true; s.onerror = reject;
       document.head.appendChild(s);
     });
+  }).catch(err => {
+    mapsReadyPromise = null; // don't cache the failure forever
+    throw err;
   });
   return mapsReadyPromise;
 }
@@ -225,8 +315,10 @@ async function showRoutePreview({ originPoint, destPoint, routeCoordinates }) {
 
 // ── Region ───────────────────────────────────────────────────────────────────
 const regionEl = document.getElementById('region');
-regionEl.value = localStorage.getItem('pc_region') || '';
-regionEl.addEventListener('change', () => localStorage.setItem('pc_region', regionEl.value.trim()));
+if (regionEl) {
+  regionEl.value = localStorage.getItem('pc_region') || '';
+  regionEl.addEventListener('change', () => localStorage.setItem('pc_region', regionEl.value.trim()));
+}
 
 // Auto-detect city via geolocation + reverse geocode if no saved region
 if (!localStorage.getItem('pc_region') && navigator.geolocation) {
@@ -293,29 +385,40 @@ function startThinking(out) {
 async function submit(text, overrides) {
   const out = document.getElementById('out');
   const btn = document.getElementById('post');
-  if (!text.trim()) return;
+  if (!text.trim() || !out) return;
 
   lastText = text;
   btn.disabled = true;
   const thinkingTimer = startThinking(out);
 
-  const res = await fetch('/api/submit', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, role, region: regionEl.value.trim(), overrides, contact: getContact() }),
-  });
-  clearInterval(thinkingTimer);
-  const data = await res.json();
-  btn.disabled = false;
+  let data;
+  try {
+    const res = await fetch('/api/submit', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ text, role, region: regionEl?.value.trim() || '', overrides, contact: getContact() }),
+    });
+    data = await res.json().catch(() => ({ ok: false, error: `request failed (${res.status})` }));
+  } catch {
+    data = { ok: false, error: 'network error — check your connection and try again' };
+  } finally {
+    clearInterval(thinkingTimer);
+    btn.disabled = false;
+  }
+
+  if (data.identityId && !getSession()) {
+    localStorage.setItem('pc_identity_id', data.identityId);
+    await claimSession();
+  }
 
   if (!data.ok) {
     if (data.needsClarification) {
-      const options = data.options.map((o, i) =>
-        `<button class="pill-option" data-idx="${i}">${o.label}</button>`).join('');
+      const options = (data.options || []).map((o, i) =>
+        `<button class="pill-option" data-idx="${i}">${escapeHtml(o.label)}</button>`).join('');
       out.innerHTML = `
         <div class="result-card">
           <span class="badge badge-info">Which one?</span>
-          <div style="margin-top:8px;font-size:13px;color:var(--ink-mid)">${data.error}</div>
+          <div style="margin-top:8px;font-size:13px;color:var(--ink-mid)">${escapeHtml(data.error)}</div>
           <div class="option-list">${options}</div>
         </div>`;
       revealCards(out);
@@ -330,13 +433,14 @@ async function submit(text, overrides) {
     out.innerHTML = `
       <div class="result-card">
         <span class="badge ${data.needsInfo ? 'badge-possible' : 'badge-error'}">${data.needsInfo ? 'Need more info' : 'Error'}</span>
-        <div style="margin-top:8px;font-size:13px;color:var(--ink-mid)">${data.error}${data.needsInfo ? ' — add it and post again.' : ''}</div>
+        <div style="margin-top:8px;font-size:13px;color:var(--ink-mid)">${escapeHtml(data.error)}${data.needsInfo ? ' — add it and post again.' : ''}</div>
       </div>`;
     revealCards(out);
     return;
   }
 
   const p = data.parsed;
+  const matches = Array.isArray(data.matches) ? data.matches : [];
 
   // ── Parsed card ─────────────────────────────────────────────────────────────
   let html = `
@@ -344,62 +448,62 @@ async function submit(text, overrides) {
       <div class="card-meta">
         <div class="meta-row">
           <span class="meta-label">Departure</span>
-          <span class="meta-value" style="font-variant-numeric:tabular-nums;font-weight:700">${p.time ?? '?'}</span>
+          <span class="meta-value" style="font-variant-numeric:tabular-nums;font-weight:700">${escapeHtml(p.time ?? '?')}</span>
         </div>
       </div>
       <div class="route-ribbon">
         <span class="r-dot r-dot-origin"></span>
-        <span class="r-place-name">${p.origin ?? '?'}</span>
+        <span class="r-place-name">${escapeHtml(p.origin ?? '?')}</span>
         <span class="r-line"><span class="r-line-fill"></span></span>
-        <span class="r-place-name">${p.destination ?? '?'}</span>
+        <span class="r-place-name">${escapeHtml(p.destination ?? '?')}</span>
         <span class="r-dot r-dot-dest"></span>
       </div>
     </div>`;
 
   // ── No matches ───────────────────────────────────────────────────────────────
-  if (data.matches.length === 0) {
+  if (matches.length === 0) {
     html += `<div class="result-card" style="color:var(--ink-soft)">
       No ${role === 'taker' ? 'drivers' : 'riders'} matched yet — you'll get notified when one does.
     </div>`;
   } else {
-    for (const m of data.matches) {
+    for (const m of matches) {
       const isStrong    = m.verdict === 'strong match';
       const isPossible  = m.verdict === 'possible match';
       const borderCls   = isStrong ? 'strong-card' : isPossible ? 'possible-card' : '';
       const badgeCls    = isStrong ? 'badge-strong' : isPossible ? 'badge-possible' : 'badge-weak';
 
       const identityBlock = m.verdict === 'weak match' ? '' : role === 'taker'
-        ? `${m.candidate.vehicle ? `<div class="meta-row"><span class="meta-label">Look for</span><span class="meta-value">${m.candidate.vehicle}</span></div>` : ''}
-           ${m.etaAtPickup ? `<div class="meta-row"><span class="meta-label">Pickup at</span><span class="meta-value" style="font-variant-numeric:tabular-nums;font-weight:700">${m.etaAtPickup}</span></div>` : ''}`
+        ? `${m.candidate?.vehicle ? `<div class="meta-row"><span class="meta-label">Look for</span><span class="meta-value">${escapeHtml(m.candidate.vehicle)}</span></div>` : ''}
+           ${m.etaAtPickup ? `<div class="meta-row"><span class="meta-label">Pickup at</span><span class="meta-value" style="font-variant-numeric:tabular-nums;font-weight:700">${escapeHtml(m.etaAtPickup)}</span></div>` : ''}`
         : `<div class="btn-row" style="margin-top:10px">
-             <button class="btn btn-confirm confirm-btn" data-taker-id="${m.candidate.id}">Picked up ✓</button>
+             <button class="btn btn-confirm confirm-btn" data-taker-id="${escapeHtml(m.candidate?.id)}">Picked up ✓</button>
            </div>`;
 
       html += `
         <div class="result-card ${borderCls}">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:2px">
-            <span class="badge ${badgeCls}">${m.verdict}</span>
-            ${m.etaAtPickup && role === 'giver' ? `<span class="meta-value" style="font-variant-numeric:tabular-nums;font-weight:700">${m.etaAtPickup}</span>` : ''}
+            <span class="badge ${badgeCls}">${escapeHtml(m.verdict)}</span>
+            ${m.etaAtPickup && role === 'giver' ? `<span class="meta-value" style="font-variant-numeric:tabular-nums;font-weight:700">${escapeHtml(m.etaAtPickup)}</span>` : ''}
           </div>
           <div class="route-ribbon">
             <span class="r-dot r-dot-origin"></span>
-            <span class="r-place-name">${m.candidate.origin ?? '?'}</span>
+            <span class="r-place-name">${escapeHtml(m.candidate?.origin ?? '?')}</span>
             <span class="r-line"><span class="r-line-fill"></span></span>
-            <span class="r-place-name">${m.candidate.destination ?? '?'}</span>
+            <span class="r-place-name">${escapeHtml(m.candidate?.destination ?? '?')}</span>
             <span class="r-dot r-dot-dest"></span>
           </div>
           <div class="card-meta">
             ${identityBlock}
-            ${m.timeGapMin != null ? `<div class="meta-row"><span class="meta-label">Time gap</span><span class="meta-value">${m.timeGapMin} min</span></div>` : ''}
-            ${m.routeAware && m.pickupOffRouteKm != null ? `<div class="meta-row"><span class="meta-label">Pickup detour</span><span class="meta-value">${m.pickupOffRouteKm} km</span></div>` : ''}
+            ${m.timeGapMin != null ? `<div class="meta-row"><span class="meta-label">Time gap</span><span class="meta-value">${escapeHtml(m.timeGapMin)} min</span></div>` : ''}
+            ${m.routeAware && m.pickupOffRouteKm != null ? `<div class="meta-row"><span class="meta-label">Pickup detour</span><span class="meta-value">${escapeHtml(m.pickupOffRouteKm)} km</span></div>` : ''}
           </div>
-          ${m.flags?.length ? `<div class="flags">${m.flags.join(' · ')}</div>` : ''}
+          ${m.flags?.length ? `<div class="flags">${escapeHtml(m.flags.join(' · '))}</div>` : ''}
         </div>`;
     }
   }
 
   // ── Giver journey button ─────────────────────────────────────────────────────
-  if (role === 'giver' && p?.id && data.matches.some(m => m.verdict !== 'weak match')) {
+  if (role === 'giver' && p?.id && matches.some(m => m.verdict !== 'weak match')) {
     html += `
       <div class="result-card active-card" id="journeyCard">
         <div style="font-size:13px;color:var(--ink-soft);margin-bottom:2px">Share your live location when you leave:</div>
@@ -410,15 +514,24 @@ async function submit(text, overrides) {
 
   out.innerHTML = html;
   revealCards(out);
-  document.getElementById('box').value = '';
-  document.getElementById('box').style.height = 'auto';
+  const box = document.getElementById('box');
+  if (box && box.value === lastText) {
+    box.value = '';
+    box.style.height = 'auto';
+  }
 
   // Wire leave button
   const leaveBtn = document.getElementById('leaveBtn');
   if (leaveBtn) {
-    leaveBtn.addEventListener('click', () => {
+    leaveBtn.addEventListener('click', async () => {
       leaveBtn.disabled = true; leaveBtn.textContent = 'Sharing…';
-      handleDepartureStart(p.id);
+      try {
+        const started = await handleDepartureStart(p.id);
+        if (!started) throw new Error('could not start location sharing');
+      } catch {
+        leaveBtn.disabled = false; leaveBtn.textContent = "I'm Leaving Now";
+        showToast('Location sharing not started', 'Allow location access and try again.', 'alert');
+      }
     });
   }
 
@@ -426,55 +539,59 @@ async function submit(text, overrides) {
   if (role === 'giver') {
     out.querySelectorAll('.confirm-btn').forEach(btn => {
       btn.addEventListener('click', async () => {
-        const r = await fetch('/api/confirm-pickup', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ giverProfileId: p.id, takerProfileId: btn.dataset.takerId }),
-        });
-        const result = await r.json();
-        btn.parentElement.innerHTML = result.ok
-          ? '<span class="badge badge-strong">On board ✓</span>'
-          : '<span class="badge badge-error">Try again</span>';
+        try {
+          const r = await fetch('/api/confirm-pickup', {
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ giverProfileId: p.id, takerProfileId: btn.dataset.takerId }),
+          });
+          const result = await r.json();
+          btn.parentElement.innerHTML = result.ok
+            ? '<span class="badge badge-strong">On board ✓</span>'
+            : '<span class="badge badge-error">Try again</span>';
+        } catch {
+          btn.parentElement.innerHTML = '<span class="badge badge-error">Try again</span>';
+        }
       });
     });
   }
 
   // ── Countdown card ───────────────────────────────────────────────────────────
-  if (p.time) {
-    const [hh, mm] = (p.time.match(/(\d{1,2}):(\d{2})/) || [0, 0, 0]).slice(1).map(Number);
-    if (!isNaN(hh)) {
-      out.insertAdjacentHTML('beforeend', `
-        <div class="result-card active-card">
-          <div class="countdown-display">
-            <div class="countdown-label">Leaving at ${p.time}</div>
-            <div class="countdown-time" id="deptCountdown">–:––</div>
-          </div>
-        </div>`);
-      const updateCountdown = () => {
-        const el = document.getElementById('deptCountdown');
-        if (!el) return;
-        const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-        let diff = (hh * 60 + mm) - (now.getHours() * 60 + now.getMinutes());
-        if (diff < 0) diff += 1440;
-        if (diff > 720) { el.textContent = '–:––'; return; }
-        if (diff === 0) { el.textContent = 'NOW'; return; }
-        const h = Math.floor(diff / 60), m = diff % 60;
-        el.textContent = h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
-      };
-      updateCountdown();
-      const cdTimer = setInterval(() => {
-        if (!document.getElementById('deptCountdown')) clearInterval(cdTimer);
-        else updateCountdown();
-      }, 60_000);
-    }
+  const timeMatch = (p.time || '').match(/(\d{1,2}):(\d{2})/);
+  if (timeMatch) {
+    const hh = Number(timeMatch[1]);
+    const mm = Number(timeMatch[2]);
+    out.insertAdjacentHTML('beforeend', `
+      <div class="result-card active-card">
+        <div class="countdown-display">
+          <div class="countdown-label">Leaving at ${escapeHtml(p.time)}</div>
+          <div class="countdown-time" id="deptCountdown">–:––</div>
+        </div>
+      </div>`);
+    const countdownEl = document.getElementById('deptCountdown');
+    const updateCountdown = () => {
+      if (!countdownEl?.isConnected) return;
+      const nowIst = new Date(Date.now() + (330 + new Date().getTimezoneOffset()) * 60_000);
+      let diff = (hh * 60 + mm) - (nowIst.getHours() * 60 + nowIst.getMinutes());
+      if (diff < 0) diff += 1440;
+      if (diff > 720) { countdownEl.textContent = '–:––'; return; }
+      if (diff === 0) { countdownEl.textContent = 'NOW'; return; }
+      const h = Math.floor(diff / 60), m = diff % 60;
+      countdownEl.textContent = h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
+    };
+    updateCountdown();
+    const cdTimer = setInterval(() => {
+      if (!countdownEl?.isConnected) clearInterval(cdTimer);
+      else updateCountdown();
+    }, 60_000);
   }
 
   // Route preview
-  const top = data.matches[0];
+  const top = matches[0];
   if (top) {
     showRoutePreview({
-      originPoint: role === 'taker' ? top.candidate.originPoint : p.originPoint,
-      destPoint:   role === 'taker' ? top.candidate.destPoint   : p.destPoint,
+      originPoint: role === 'taker' ? top.candidate?.originPoint : p.originPoint,
+      destPoint:   role === 'taker' ? top.candidate?.destPoint   : p.destPoint,
       routeCoordinates: top.routeCoordinates,
     });
   } else {
@@ -482,7 +599,7 @@ async function submit(text, overrides) {
   }
 }
 
-document.getElementById('post').addEventListener('click', () => submit(boxEl.value));
+document.getElementById('post')?.addEventListener('click', () => submit(boxEl.value));
 
 // ── Push notifications ────────────────────────────────────────────────────────
 let _configCache = null;
@@ -515,63 +632,74 @@ async function registerPush(identityId) {
     }
     await fetch('/api/push/subscribe', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ identityId, subscription: sub.toJSON() }),
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ subscription: sub.toJSON() }),
     });
   } catch (e) { console.warn('[push]', e); }
 }
 
 async function ensurePushRegistered() {
-  const id = localStorage.getItem('pc_identity_id');
-  if (id) await registerPush(id);
+  if (getSession()) await registerPush(getSession().identityId);
 }
 
 // ── Location sharing ──────────────────────────────────────────────────────────
 let locationTimer = null;
+let locationProfileId = null;
 
 function stopLocationSharing(profileId) {
   if (locationTimer) { clearInterval(locationTimer); locationTimer = null; }
+  locationProfileId = null;
+  if (!profileId) return;
   fetch('/api/location/stop', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ profileId }),
   }).catch(() => {});
 }
 
+// Resolves true only once GPS is actually running.
 function startLocationSharing(profileId, statusEl) {
-  if (!navigator.geolocation) {
-    if (statusEl) statusEl.textContent = 'Location not supported';
-    return;
-  }
-  if (locationTimer) return;
+  return new Promise(resolve => {
+    if (!navigator.geolocation) {
+      if (statusEl) statusEl.textContent = 'Location not supported';
+      resolve(false);
+      return;
+    }
+    if (locationTimer && locationProfileId === profileId) { resolve(true); return; }
+    if (locationTimer) { clearInterval(locationTimer); locationTimer = null; locationProfileId = null; }
 
-  function sendUpdate(pos) {
-    const { latitude: lat, longitude: lon } = pos.coords;
-    fetch('/api/location/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profileId, lat, lon }),
-    }).catch(() => {});
-    if (statusEl) statusEl.textContent = `Live · ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
-    updateJourneyMap(lat, lon);
-  }
-
-  navigator.geolocation.getCurrentPosition(
-    pos => {
-      sendUpdate(pos);
-      fetch('/api/location/start', {
+    function sendUpdate(pos) {
+      const { latitude: lat, longitude: lon } = pos.coords;
+      fetch('/api/location/update', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ profileId, lat: pos.coords.latitude, lon: pos.coords.longitude }),
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ profileId, lat, lon }),
       }).catch(() => {});
-    },
-    () => { if (statusEl) statusEl.textContent = 'Allow location access to share with your rider'; },
-    { enableHighAccuracy: true, timeout: 10000 }
-  );
+      if (statusEl) statusEl.textContent = `Live · ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
+      updateJourneyMap(lat, lon);
+    }
 
-  locationTimer = setInterval(() => {
-    navigator.geolocation.getCurrentPosition(sendUpdate, () => {}, { enableHighAccuracy: true, timeout: 10000 });
-  }, 30_000);
+    navigator.geolocation.getCurrentPosition(
+      pos => {
+        sendUpdate(pos);
+        fetch('/api/location/start', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ profileId, lat: pos.coords.latitude, lon: pos.coords.longitude }),
+        }).catch(() => {});
+        locationProfileId = profileId;
+        locationTimer = setInterval(() => {
+          navigator.geolocation.getCurrentPosition(sendUpdate, () => {}, { enableHighAccuracy: true, timeout: 10000 });
+        }, 30_000);
+        resolve(true);
+      },
+      () => {
+        if (statusEl) statusEl.textContent = 'Allow location access to share with your rider';
+        resolve(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  });
 }
 
 // ── Service worker messages ───────────────────────────────────────────────────
@@ -581,6 +709,12 @@ if ('serviceWorker' in navigator) {
     if (type !== 'NOTIF_ACTION') return;
     if (payload?.type === 'pre_departure' && (action === 'start' || !action)) {
       handleDepartureStart(payload.giverProfileId);
+    } else if (payload?.type === 'match' && (action === 'confirm' || action === 'skip')) {
+      fetch(action === 'confirm' ? '/api/match/taker-confirm' : '/api/match/taker-skip', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ takerProfileId: payload.takerProfileId, giverProfileId: payload.giverProfileId }),
+      }).then(() => checkInbox()).catch(() => {});
     } else if (payload?.type === 'here') {
       const out = document.getElementById('out');
       if (out) out.insertAdjacentHTML('afterbegin', `
@@ -598,22 +732,27 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
-// URL action: giver opened app via pre-departure push tap
+// URL action: giver opened app via pre-departure push tap. Never start GPS silently:
+// the person must explicitly agree in the app.
 (function handleUrlAction() {
   const params = new URLSearchParams(location.search);
   if (params.get('action') === 'start_journey') {
     const profileId = params.get('profileId');
-    if (profileId && getContact()) setTimeout(() => handleDepartureStart(profileId), 800);
     history.replaceState(null, '', '/');
+    if (profileId && getContact() && confirm('Share your live location with your riders for this trip?')) {
+      setTimeout(() => handleDepartureStart(profileId), 800);
+    }
   }
 })();
 
 // ── Journey card + giver live map ─────────────────────────────────────────────
 let journeyMapInstance = null;
+let giverMarker = null;
 
 async function handleDepartureStart(profileId) {
-  if (!profileId || !getContact()) return;
+  if (!profileId || !getContact()) return false;
   const out = document.getElementById('out');
+  if (!out) return false;
 
   if (!document.getElementById('journeyCard')) {
     out.insertAdjacentHTML('afterbegin', `
@@ -626,15 +765,17 @@ async function handleDepartureStart(profileId) {
     document.getElementById('stopJourneyBtn')?.addEventListener('click', () => {
       stopLocationSharing(profileId);
       journeyMapInstance = null;
-      document.getElementById('journeyCard').innerHTML = '<span class="badge badge-strong">Location sharing stopped ✓</span>';
+      giverMarker = null;
+      document.getElementById('journeyCard')?.remove();
     });
   }
 
-  startLocationSharing(profileId, document.getElementById('locationStatus'));
+  const started = await startLocationSharing(profileId, document.getElementById('locationStatus'));
+  if (!started) return false;
 
-  try { await loadGoogleMaps(); } catch { return; }
+  try { await loadGoogleMaps(); } catch { return true; } // GPS sharing works without the map
   const mapEl = document.getElementById('journeyMap');
-  if (!mapEl || !window.google?.maps) return;
+  if (!mapEl || !window.google?.maps) return true;
   mapEl.style.display = 'block';
   journeyMapInstance = new google.maps.Map(mapEl, {
     zoom: 13,
@@ -642,7 +783,7 @@ async function handleDepartureStart(profileId) {
     mapTypeControl: false, streetViewControl: false, fullscreenControl: false,
   });
 
-  fetch(`/api/giver/pickups?profileId=${encodeURIComponent(profileId)}`)
+  fetch(`/api/giver/pickups?profileId=${encodeURIComponent(profileId)}`, { headers: authHeaders() })
     .then(r => r.json())
     .then(data => {
       if (!data.ok || !data.pickups?.length) return;
@@ -659,20 +800,21 @@ async function handleDepartureStart(profileId) {
       });
       if (!bounds.isEmpty()) journeyMapInstance.fitBounds(bounds, 60);
     }).catch(() => {});
+  return true;
 }
 
 function updateJourneyMap(lat, lng) {
   if (!journeyMapInstance) return;
   const pos = { lat, lng };
   journeyMapInstance.panTo(pos);
-  if (!window._giverMarker) {
-    window._giverMarker = new google.maps.Marker({
+  if (!giverMarker) {
+    giverMarker = new google.maps.Marker({
       position: pos, map: journeyMapInstance,
       icon: { path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW, scale: 5, fillColor: '#E05A1E', fillOpacity: 1, strokeColor: '#fff', strokeWeight: 1 },
       title: 'You',
     });
   } else {
-    window._giverMarker.setPosition(pos);
+    giverMarker.setPosition(pos);
   }
 }
 
@@ -731,7 +873,7 @@ function stopDemoMode() {
   demoActive = false;
   clearDemoTimers();
   demoMapInst = null;
-  window._giverMarker = null;
+  giverMarker = null;
 
   document.getElementById('demo-toggle').classList.remove('active');
   document.getElementById('demo-toggle').setAttribute('aria-pressed', 'false');
@@ -827,6 +969,7 @@ async function runDemoJourney() {
   clearDemoTimers();
   setDemoProgress(55);
   const out = document.getElementById('out');
+  document.getElementById('demoDepartBtn')?.closest('.result-card')?.remove();
 
   out.insertAdjacentHTML('afterbegin', `
     <div class="result-card active-card pc-card-in" id="journeyCard">
@@ -909,7 +1052,7 @@ async function runDemoJourney() {
   }, 1400);
 }
 
-document.getElementById('demo-toggle').addEventListener('click', () => {
+document.getElementById('demo-toggle')?.addEventListener('click', () => {
   if (demoActive) stopDemoMode(); else startDemoMode();
 });
 
@@ -941,7 +1084,7 @@ function applyTheme(theme) {
   }
 })();
 
-document.getElementById('theme-toggle').addEventListener('click', () => {
+document.getElementById('theme-toggle')?.addEventListener('click', () => {
   const current = document.documentElement.getAttribute('data-theme')
     || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   const next = current === 'dark' ? 'light' : 'dark';
@@ -950,7 +1093,7 @@ document.getElementById('theme-toggle').addEventListener('click', () => {
 });
 
 // ── Share ─────────────────────────────────────────────────────────────────────
-document.getElementById('app-share-btn').addEventListener('click', async () => {
+document.getElementById('app-share-btn')?.addEventListener('click', async () => {
   const url = 'https://plains-carpool.vercel.app/download';
   const title = 'Depart — Colleague Carpool';
   const text = 'Type your commute. Find a colleague going the same way. Free Android app.';

@@ -1,8 +1,61 @@
-// Service worker — handles push events so notifications fire even when the app is closed.
-// Also caches the app shell so it loads fast on repeat visits.
+// Service worker — push notifications plus an offline app shell.
+// API responses are never cached (privacy: they contain personal data).
+
+const CACHE = 'pc-shell-v2';
+const SHELL = ['/', '/app', '/app.js', '/style.css', '/manifest.json', '/icon-192.png'];
+
+self.addEventListener('install', e => {
+  e.waitUntil(
+    caches.open(CACHE)
+      .then(c => c.addAll(SHELL))
+      .catch(() => {})
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', e => {
+  e.waitUntil(
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', e => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return; // network only, never cached
+
+  // Navigations: network first so a deploy is picked up, cache as offline fallback.
+  if (req.mode === 'navigate') {
+    e.respondWith(
+      fetch(req)
+        .then(res => {
+          if (res.ok) caches.open(CACHE).then(c => c.put(req, res.clone())).catch(() => {});
+          return res;
+        })
+        .catch(() => caches.match(req).then(r => r || caches.match('/app')))
+    );
+    return;
+  }
+
+  // Static assets: cache first, refresh in the background.
+  e.respondWith(
+    caches.match(req).then(cached => {
+      const network = fetch(req).then(res => {
+        if (res.ok) caches.open(CACHE).then(c => c.put(req, res.clone())).catch(() => {});
+        return res;
+      }).catch(() => cached);
+      return cached || network;
+    })
+  );
+});
 
 self.addEventListener('push', e => {
-  const data = e.data ? e.data.json() : {};
+  let data = {};
+  try { data = e.data ? e.data.json() : {}; } catch { data = { body: e.data ? e.data.text() : '' }; }
   const title = data.title || 'Plains Carpool';
   const body  = data.body  || '';
   const tag   = data.tag   || 'plains-carpool';
@@ -27,20 +80,21 @@ self.addEventListener('notificationclick', e => {
   const payload = e.notification.data || {};
   const action  = e.action;
 
-  // Taker confirms/skips a match directly from the notification shade — no app open needed.
+  // Taker confirms/skips from the notification shade. The session token lives in
+  // the page's localStorage (not readable here), so hand the action to the app
+  // window instead of calling the API unauthenticated.
   if (payload.type === 'match' && payload.role === 'taker' && (action === 'confirm' || action === 'skip')) {
-    const endpoint = action === 'confirm' ? '/api/match/taker-confirm' : '/api/match/taker-skip';
-    fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ takerProfileId: payload.takerProfileId, giverProfileId: payload.giverProfileId }),
-    }).catch(() => {});
-    // Show a brief confirmation notification
-    self.registration.showNotification(
-      action === 'confirm' ? 'Ride confirmed ✓' : 'Match skipped',
-      { body: action === 'confirm' ? 'You\'ll get GPS updates when your driver leaves.' : 'Finding another match…', tag: 'action-result' }
+    e.waitUntil(
+      clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+        const c = list.find(w => w.url.startsWith(self.location.origin) && 'focus' in w);
+        if (c) {
+          c.postMessage({ type: 'NOTIF_ACTION', action, payload });
+          return c.focus();
+        }
+        return clients.openWindow('/');
+      })
     );
-    return; // don't open the app window
+    return;
   }
 
   e.waitUntil(
@@ -51,9 +105,9 @@ self.addEventListener('notificationclick', e => {
           return c.focus();
         }
       }
-      // Open with a flag so app.js knows to start GPS sharing immediately
+      // Open with a flag so app.js can offer to start GPS sharing (it asks first).
       const url = payload.type === 'pre_departure'
-        ? `/?action=start_journey&profileId=${payload.giverProfileId || ''}`
+        ? `/?action=start_journey&profileId=${encodeURIComponent(payload.giverProfileId || '')}`
         : '/';
       return clients.openWindow(url);
     })

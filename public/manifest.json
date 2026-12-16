@@ -1,12 +1,17 @@
 {
-  "name": "Plains Carpool",
-  "short_name": "Carpool",
-  "start_url": "/",
+  "id": "/app",
+  "name": "Depart — Plains Carpool",
+  "short_name": "Depart",
+  "description": "Type your commute. Find a colleague going the same way.",
+  "start_url": "/app",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#FFFFFF",
-  "theme_color": "#3B82F6",
+  "orientation": "portrait",
+  "background_color": "#0E0E0C",
+  "theme_color": "#0E0E0C",
   "icons": [
-    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }
