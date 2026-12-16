@@ -111,14 +111,16 @@ app.get('/api/config', (req, res) => {
   });
 });
 
-// POST /api/session { identityId } -> returns/validates the device's session token.
-// Legacy devices (identity exists, no secret yet) claim one on first call; after
-// that the token is required for every identity-scoped endpoint.
+// POST /api/session { identityId } or { phone } -> returns/validates the device's
+// session token. A device that has an identity but no secret yet claims one on first
+// call (legacy web clients and the native app); after that the token is required for
+// every identity-scoped endpoint.
 app.post('/api/session', async (req, res, next) => { try {
-  const { identityId } = req.body || {};
-  if (!identityId) return res.status(400).json({ ok: false, error: 'identityId required' });
-  const identity = await db.getIdentityById(identityId);
-  if (!identity) return res.status(404).json({ ok: false, error: 'unknown account' });
+  const { identityId, phone } = req.body || {};
+  let identity = null;
+  if (identityId) identity = await db.getIdentityById(identityId);
+  else if (phone) identity = await db.getOrCreateIdentity(phone);
+  if (!identity) return res.status(identityId ? 404 : 400).json({ ok: false, error: identityId ? 'unknown account' : 'identityId or phone required' });
   if (identity.secret_hash) {
     if (!db.verifyIdentitySecret(identity, bearerToken(req))) return res.status(401).json({ ok: false, error: 'invalid session' });
     return res.json({ ok: true, identityId: identity.id, name: identity.name });
@@ -209,6 +211,21 @@ app.post('/api/location/update', requireIdentity, async (req, res, next) => { tr
   // Fire ETA check immediately on each location update — don't wait for the interval timer.
   checkEtasAndNotify().catch(e => console.error('[location/update eta check]', e));
   res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+// GET /api/location/eta?profileId=X → live ETA (minutes) from the giver's shared
+// position to their first matched taker's pickup. Used by the native app's journey map.
+app.get('/api/location/eta', requireIdentity, async (req, res, next) => { try {
+  const { profileId } = req.query;
+  if (!(await requireProfileOwnership(req, res, profileId))) return;
+  const loc = await db.getLiveLocation(profileId);
+  if (!loc) return res.json({ ok: true, etaMin: null });
+  const takers = await db.getMatchedTakersForGiver(profileId);
+  const first = takers.find(t => t.origin_lat != null);
+  if (!first) return res.json({ ok: true, etaMin: null });
+  const etaMin = await getRouteEtaMinutes(loc.lat, loc.lon, first.origin_lat, first.origin_lon).catch(() => null);
+  res.json({ ok: true, etaMin });
   } catch (e) { next(e); }
 });
 
