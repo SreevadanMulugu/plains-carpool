@@ -322,18 +322,20 @@ if (regionEl) {
 
 // Auto-detect city via geolocation + reverse geocode if no saved region
 if (!localStorage.getItem('pc_region') && navigator.geolocation) {
+  const initialRegion = regionEl?.value || '';
   navigator.geolocation.getCurrentPosition(async pos => {
     try {
       const cfg = await fetch('/api/config').then(r => r.json());
       if (!cfg.googleMapsKey) return;
       const { latitude: lat, longitude: lon } = pos.coords;
-      const res = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lon}&result_type=locality|administrative_area_level_2&key=${cfg.googleMapsKey}`);
+      const res = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lon}&result_type=locality|administrative_area_level_2&key=${encodeURIComponent(cfg.googleMapsKey)}`);
       const data = await res.json();
       if (data.status !== 'OK' || !data.results?.[0]) return;
       const comps = data.results[0].address_components;
       const city = (comps.find(c => c.types.includes('locality')) || comps.find(c => c.types.includes('administrative_area_level_2')))?.long_name;
       const state = comps.find(c => c.types.includes('administrative_area_level_1'))?.long_name;
-      if (city && state) {
+      // Don't overwrite a region the person typed while we were geocoding.
+      if (city && state && regionEl && regionEl.value === initialRegion) {
         const region = `${city}, ${state}, India`;
         regionEl.value = region;
         localStorage.setItem('pc_region', region);
@@ -730,6 +732,13 @@ if ('serviceWorker' in navigator) {
     }
   });
   navigator.serviceWorker.register('/sw.js').catch(() => {});
+  // A new deploy activates a new worker: reload once so the page runs the new code.
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloading) return;
+    reloading = true;
+    location.reload();
+  });
 }
 
 // URL action: giver opened app via pre-departure push tap. Never start GPS silently:
@@ -1068,6 +1077,11 @@ function applyTheme(theme) {
   const moon = document.querySelector('.icon-moon');
   if (sun)  sun.style.display  = theme === 'dark'  ? 'none'  : '';
   if (moon) moon.style.display = theme === 'light' ? 'none'  : '';
+  const btn = document.getElementById('theme-toggle');
+  if (btn) {
+    btn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+    btn.setAttribute('aria-label', theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
+  }
 }
 
 (function initTheme() {

@@ -6,3 +6,5 @@ data/*.db-wal
 data/*.db-shm
 .vercel
 .env*
+public/depart.apk
+public/depart-demo.apk
