@@ -161,7 +161,33 @@ app.post('/api/auth/email/verify', rateLimit({ max: 10 }), async (req, res, next
   } catch (e) { next(e); }
 });
 
-// POST /api/session { identityId } or { phone } -> returns/validates the device's
+// POST /api/auth/google { idToken } -> signs in (or creates) the identity behind
+// the Google account. Google has already verified the address, so no mail is
+// sent; the token is checked against Google and must be minted for our client.
+app.post('/api/auth/google', rateLimit({ max: 10 }), async (req, res, next) => { try {
+  const idToken = String(req.body?.idToken || '');
+  if (!idToken || idToken.length > 4096) return res.status(400).json({ ok: false, error: 'idToken required' });
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  if (!clientId) return res.status(503).json({ ok: false, error: 'Google sign-in is not configured' });
+  const r = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`, { signal: AbortSignal.timeout(8000) }).catch(() => null);
+  const info = r ? await r.json().catch(() => null) : null;
+  // aud ties the token to OUR client; email_verified stops unverified addresses.
+  if (!r?.ok || !info?.email || String(info.email_verified) !== 'true' || info.aud !== clientId) {
+    return res.status(401).json({ ok: false, error: 'invalid Google token' });
+  }
+  const email = normalizeEmail(info.email);
+  if (!email) return res.status(401).json({ ok: false, error: 'invalid Google email' });
+  const allowed = (process.env.COMPANY_EMAIL_DOMAINS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  if (allowed.length && !allowed.includes(email.split('@')[1])) {
+    return res.status(403).json({ ok: false, error: `use your company email (${allowed.map(d => '@' + d).join(' or ')})` });
+  }
+  const identity = await db.getOrCreateIdentityByEmail(email, info.name);
+  const sessionToken = await db.rotateIdentitySecret(identity.id);
+  res.json({ ok: true, identityId: identity.id, sessionToken, name: identity.name ?? info.name ?? null, email });
+  } catch (e) { next(e); }
+});
+
+
 // session token. A device that has an identity but no secret yet claims one on first
 // call (legacy web clients and the native app); after that the token is required for
 // every identity-scoped endpoint.
