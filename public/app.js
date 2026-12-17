@@ -140,6 +140,26 @@ async function checkInbox() {
     let data;
     try {
       const res = await fetch('/api/inbox', { headers: authHeaders() });
+      if (res.status === 401) {
+        // Stale token (e.g. the server-side secret was rotated). Try one silent
+        // re-claim, then show a visible reset instead of a silent empty inbox.
+        localStorage.removeItem('pc_session_token');
+        await claimSession();
+        if (!getSession()) {
+          inboxEl.innerHTML = `
+            <div class="result-card pc-card-in" style="cursor:pointer">
+              <div style="font-size:13px;color:var(--ink)">Session expired</div>
+              <div style="font-size:12px;color:var(--ink-soft)">Tap to sign in again</div>
+            </div>`;
+          inboxEl.querySelector('.result-card').addEventListener('click', () => {
+            localStorage.removeItem('pc_session_token');
+            localStorage.removeItem('pc_identity_id');
+            localStorage.removeItem('pc_contact');
+            location.reload();
+          });
+        }
+        return;
+      }
       if (!res.ok) return;
       data = await res.json();
     } catch { return; }
@@ -320,8 +340,11 @@ if (regionEl) {
   regionEl.addEventListener('change', () => localStorage.setItem('pc_region', regionEl.value.trim()));
 }
 
-// Auto-detect city via geolocation + reverse geocode if no saved region
-if (!localStorage.getItem('pc_region') && navigator.geolocation) {
+// Detect city via geolocation + reverse geocode, but only when the person taps the
+// region field: the browser permission prompt on first load, with no user gesture,
+// only to prefill a city was hostile (and wasted a geocoding call).
+if (!localStorage.getItem('pc_region') && navigator.geolocation && regionEl) {
+  regionEl.addEventListener('focus', () => {
   const initialRegion = regionEl?.value || '';
   navigator.geolocation.getCurrentPosition(async pos => {
     try {
@@ -342,13 +365,18 @@ if (!localStorage.getItem('pc_region') && navigator.geolocation) {
       }
     } catch {}
   }, () => {}, { timeout: 6000, maximumAge: 3600000 });
+  }, { once: true });
 }
 
 // ── Role toggle ───────────────────────────────────────────────────────────────
 document.querySelectorAll('.toggle-opt').forEach(btn => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('.toggle-opt').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.toggle-opt').forEach(b => {
+      b.classList.remove('active');
+      b.setAttribute('aria-pressed', 'false');
+    });
     btn.classList.add('active');
+    btn.setAttribute('aria-pressed', 'true');
     role = btn.dataset.role;
   });
 });
@@ -388,6 +416,16 @@ async function submit(text, overrides) {
   const out = document.getElementById('out');
   const btn = document.getElementById('post');
   if (!text.trim() || !out) return;
+
+  // The dock is usable while onboarding is still showing; without a contact the
+  // server rejects the post and the error used to be rendered into the hidden
+  // #app panel, so it looked like nothing happened. Give a visible answer instead.
+  if (!getContact()) {
+    // #out is inside the hidden #app during onboarding, so use the always-visible toast.
+    showToast('Finish setup first', 'Enter your name above, then post again.', 'alert');
+    document.getElementById('name')?.focus();
+    return;
+  }
 
   lastText = text;
   btn.disabled = true;

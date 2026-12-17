@@ -117,7 +117,9 @@ app.get('/api/config', (req, res) => {
 // session token. A device that has an identity but no secret yet claims one on first
 // call (legacy web clients and the native app); after that the token is required for
 // every identity-scoped endpoint.
-app.post('/api/session', async (req, res, next) => { try {
+// Rate-limited because claiming a secret by phone number is the one endpoint that
+// hands out credentials: keep it too slow to enumerate unclaimed numbers.
+app.post('/api/session', rateLimit({ max: 10 }), async (req, res, next) => { try {
   const { identityId, phone } = req.body || {};
   let identity = null;
   if (identityId) identity = await db.getIdentityById(identityId);
@@ -284,6 +286,20 @@ app.post('/api/match/taker-confirm', requireIdentity, async (req, res, next) => 
   } catch (e) { next(e); }
 });
 
+// POST { profileId, time } — correct the departure time on your own posted profile
+// (the app asks when the message had no time) and re-score it immediately, so the
+// matches aren't computed against a time-less profile.
+app.post('/api/profile/time', requireIdentity, async (req, res, next) => { try {
+  const { profileId, time } = req.body || {};
+  if (!profileId || !time || !String(time).trim()) return res.status(400).json({ ok: false, error: 'profileId and time are required' });
+  if (!(await requireProfileOwnership(req, res, profileId))) return;
+  const profile = await db.setProfileTime(profileId, String(time).trim());
+  if (!profile) return res.status(404).json({ ok: false, error: 'profile not found' });
+  const matches = await matchAndNotify(profile).catch(() => []);
+  res.json({ ok: true, profile, matches });
+  } catch (e) { next(e); }
+});
+
 // POST { takerProfileId, giverProfileId } — taker doesn't want this match.
 // Removes it; re-runs matching so the next best giver surfaces in the next inbox load.
 app.post('/api/match/taker-skip', requireIdentity, async (req, res, next) => { try {
@@ -360,9 +376,15 @@ async function resolvePoint(placeName, region) {
 // and returns the same `matches` shape both callers send to the frontend.
 async function matchAndNotify(stored) {
   const opposite = stored.role === 'taker' ? 'giver' : 'taker';
-  const oppositeProfiles = await db.getActiveProfiles(opposite);
+  const [oppositeProfiles, skipped] = await Promise.all([
+    db.getActiveProfiles(opposite),
+    db.getSkippedProfileIds(stored.id),
+  ]);
+  // Never pair a person with their own other profile, and never resurrect a pair
+  // the user explicitly skipped.
+  const candidates = oppositeProfiles.filter(c => c.identity_id !== stored.identity_id && !skipped.has(c.id));
   const scored = await Promise.all(
-    oppositeProfiles.map(async candidate => {
+    candidates.map(async candidate => {
       const [taker, giver] = stored.role === 'taker' ? [stored, candidate] : [candidate, stored];
       return { candidate, ...(await scoreRouteMatch(taker, giver)) };
     })
@@ -375,7 +397,18 @@ async function matchAndNotify(stored) {
   // the giver enters it to confirm the right person boarded. Never shown: name/phone.
   // originPoint/destPoint ARE kept (needed for the map preview) — only identity fields
   // (name/phone) are the sensitive ones being withheld here.
-  const matches = await Promise.all(ranked.slice(0, 3).map(async m => {
+  const top = ranked.slice(0, 3);
+  // Anything previously notified for this profile that is no longer a live match in
+  // this run (now weak, or pushed out of the top 3) must be expired in BOTH directions
+  // - otherwise the other person's inbox keeps a stale card forever.
+  const kept = new Set(top.filter(m => m.verdict !== 'weak match').map(m => m.candidate.id));
+  const previouslyNotified = await db.getNotificationPartners(stored.id);
+  await Promise.all(previouslyNotified.filter(pid => !kept.has(pid)).map(async pid => {
+    await db.expireNotificationIfExists(stored.id, pid);
+    await db.expireNotificationIfExists(pid, stored.id);
+  }));
+
+  const matches = await Promise.all(top.map(async m => {
     const candidateView = {
       id: m.candidate.id, origin: m.candidate.origin, destination: m.candidate.destination,
       originPoint: m.candidate.originPoint, destPoint: m.candidate.destPoint,
@@ -383,6 +416,7 @@ async function matchAndNotify(stored) {
     };
     if (m.verdict === 'weak match') {
       await db.expireNotificationIfExists(stored.id, m.candidate.id);
+      await db.expireNotificationIfExists(m.candidate.id, stored.id);
       return { ...m, candidate: candidateView };
     }
     const bucket = m.timeGapMin != null ? Math.round(m.timeGapMin / 5) * 5 : 'null';
@@ -459,14 +493,22 @@ app.post('/api/submit', rateLimit({ max: 20 }), async (req, res, next) => { try 
   if (!contact?.phone) return res.status(400).json({ ok: false, error: 'contact.phone is required' });
   const reg = (region && region.trim()) || 'Hyderabad, Telangana, India';
 
-  const identity = await db.getOrCreateIdentity(contact.phone, contact.name);
-  if (!identity) return res.status(400).json({ ok: false, error: 'invalid phone number' });
-
-  // Returning device: the token is required. The client claims one through
-  // POST /api/session, so a failed submit can never lock the device out.
-  if (identity.secret_hash && !db.verifyIdentitySecret(identity, bearerToken(req))) {
-    return res.status(401).json({ ok: false, error: 'sign-in required' });
+  // Look the identity up WITHOUT mutating it first: a bare phone number must never
+  // rename or touch someone else's row before the bearer token is verified.
+  let identity = await db.findIdentityByPhone(contact.phone);
+  if (identity) {
+    // Returning device: the token is required. The client claims one through
+    // POST /api/session, so a failed submit can never lock the device out.
+    if (identity.secret_hash && !db.verifyIdentitySecret(identity, bearerToken(req))) {
+      return res.status(401).json({ ok: false, error: 'sign-in required' });
+    }
+    // Name is only accepted from an authenticated owner; a secret-less legacy row
+    // can be claimed later through /api/session, so don't let it be renamed here.
+    await db.touchIdentity(identity.id, identity.secret_hash ? contact.name : undefined);
+  } else {
+    identity = await db.getOrCreateIdentity(contact.phone, contact.name);
   }
+  if (!identity) return res.status(400).json({ ok: false, error: 'invalid phone number' });
 
   const parsed = await parseCommuteWithTools(text, reg);
   if (!parsed.ok) return res.status(502).json(parsed);

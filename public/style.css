@@ -5,7 +5,9 @@
   --elevated:    #D9D7CF;
   --ink:         #0E0E0C;
   --ink-mid:     #4C4B46;
-  --ink-soft:    #7C7B75;
+  /* #7C7B75 was only 3.56:1 on --bg (fails WCAG AA for the 11px meta labels);
+     #5F5E58 reaches ~5:1 while staying visibly softer than --ink-mid. */
+  --ink-soft:    #5F5E58;
   --signal:      #1A4FC4;
   --signal-dim:  rgba(26,79,196,0.08);
   --go:          #2A7445;

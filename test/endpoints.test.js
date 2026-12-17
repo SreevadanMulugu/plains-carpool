@@ -115,6 +115,7 @@ test('every identity endpoint rejects unauthenticated calls', async () => {
     ['POST', '/api/confirm-pickup', { giverProfileId: owner.profileId, takerProfileId: 'x' }],
     ['POST', '/api/match/taker-confirm', { takerProfileId: 'x', giverProfileId: 'y' }],
     ['POST', '/api/match/taker-skip', { takerProfileId: 'x', giverProfileId: 'y' }],
+    ['POST', '/api/profile/time', { profileId: owner.profileId, time: '09:30' }],
   ];
   for (const [method, url, body] of cases) {
     const { status } = await req(method, url, { body });
@@ -132,6 +133,7 @@ test('foreign profiles are rejected with 403', async () => {
     ['POST', '/api/confirm-pickup', { giverProfileId: owner.profileId, takerProfileId: 'x' }],
     ['POST', '/api/match/taker-confirm', { takerProfileId: owner.profileId, giverProfileId: 'y' }],
     ['POST', '/api/match/taker-skip', { takerProfileId: owner.profileId, giverProfileId: 'y' }],
+    ['POST', '/api/profile/time', { profileId: owner.profileId, time: '09:30' }],
   ];
   for (const [method, url, body] of cases) {
     const { status } = await req(method, url, { who: stranger, body });
@@ -196,4 +198,60 @@ test('admin endpoints stay closed', async () => {
   assert.equal((await req('GET', '/api/admin/run-daily-match')).status, 403);
   assert.equal((await req('POST', '/api/admin/run-daily-match', { body: {} })).status, 403);
   assert.equal((await req('GET', '/api/admin/pre-departure-check')).status, 403);
+});
+
+test('a bare phone number cannot rename someone else\'s identity', async () => {
+  const before = await db.getIdentityById(owner.identity.id);
+  const { status } = await req('POST', '/api/submit', {
+    body: { text: 'leaving now', role: 'taker', contact: { phone: owner.identity.phone, name: 'Hijacked' } },
+  });
+  assert.equal(status, 401);
+  const after = await db.getIdentityById(owner.identity.id);
+  assert.equal(after.name, before.name);
+});
+
+test('your own two profiles never match each other', async () => {
+  const taker = await db.upsertProfile(owner.identity.id, {
+    role: 'taker', time: '09:00', origin: 'Gachibowli', destination: 'HITEC City',
+  }, {
+    originPoint: { lat: 17.44, lon: 78.34, displayName: 'Gachibowli' },
+    destPoint: { lat: 17.45, lon: 78.38, displayName: 'HITEC City' },
+  }, 'Hyderabad, Telangana, India');
+  const { json } = await req('GET', '/api/inbox', { who: owner });
+  const ownIds = new Set([owner.profileId, taker.id]);
+  const selfMatches = (json.notifications ?? []).filter(n => ownIds.has(n.matched_profile_id));
+  assert.deepEqual(selfMatches, []);
+});
+
+test('a skipped match stays gone', async () => {
+  const giver = await db.upsertProfile(stranger.identity.id, {
+    role: 'giver', time: '09:05', origin: 'Kondapur', destination: 'HITEC City',
+  }, {
+    originPoint: { lat: 17.46, lon: 78.35, displayName: 'Kondapur' },
+    destPoint: { lat: 17.45, lon: 78.38, displayName: 'HITEC City' },
+  }, 'Hyderabad, Telangana, India');
+  const taker = await db.upsertProfile(owner.identity.id, {
+    role: 'taker', time: '09:05', origin: 'Kondapur', destination: 'HITEC City',
+  }, {
+    originPoint: { lat: 17.46, lon: 78.35, displayName: 'Kondapur' },
+    destPoint: { lat: 17.45, lon: 78.38, displayName: 'HITEC City' },
+  }, 'Hyderabad, Telangana, India');
+
+  await req('GET', '/api/inbox', { who: owner }); // scores the new taker profile
+  const skipped = await req('POST', '/api/match/taker-skip', {
+    who: owner, body: { takerProfileId: taker.id, giverProfileId: giver.id },
+  });
+  assert.equal(skipped.status, 200);
+  const { json } = await req('GET', '/api/inbox', { who: owner });
+  assert.equal((json.notifications ?? []).filter(n => n.matched_profile_id === giver.id).length, 0);
+});
+
+test('owner can correct the departure time on their profile', async () => {
+  const { status, json } = await req('POST', '/api/profile/time', {
+    who: owner, body: { profileId: owner.profileId, time: '09:45' },
+  });
+  assert.equal(status, 200);
+  assert.equal(json.ok, true);
+  assert.equal(json.profile.time, '09:45');
+  assert.equal((await req('POST', '/api/profile/time', { who: owner, body: { profileId: owner.profileId } })).status, 400);
 });

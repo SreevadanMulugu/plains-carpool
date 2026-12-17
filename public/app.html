@@ -10,6 +10,7 @@
 <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;900&family=Barlow:wght@400;500;600&display=swap" />
 <link rel="stylesheet" href="style.css" />
 <link rel="manifest" href="/manifest.json" />
+<link rel="apple-touch-icon" href="/icon-192.png" />
 <meta name="theme-color" content="#0E0E0C" media="(prefers-color-scheme: dark)" />
 <meta name="theme-color" content="#EDEBE5" />
 <meta name="mobile-web-app-capable" content="yes" />
@@ -62,7 +63,7 @@
 <main id="content">
   <div id="onboarding" class="onboarding-panel">
     <h2>Share the commute,<br>share the cost.</h2>
-    <input id="name" placeholder="Your name (optional)" autocomplete="name" />
+    <input id="name" placeholder="Your name (optional)" autocomplete="name" aria-label="Your name" />
     <button id="saveContact" class="btn btn-primary">Get started →</button>
   </div>
 
@@ -77,11 +78,11 @@
   <div class="dock-inner">
     <input id="region" class="region" value="" placeholder="Your city" aria-label="City" />
     <div class="role-toggle" id="roleToggle">
-      <button class="toggle-opt active" data-role="taker">Need a ride</button>
-      <button class="toggle-opt" data-role="giver">I'm driving</button>
+      <button class="toggle-opt active" data-role="taker" aria-pressed="true">Need a ride</button>
+      <button class="toggle-opt" data-role="giver" aria-pressed="false">I'm driving</button>
     </div>
     <div class="compose-row">
-      <textarea id="box" rows="1" maxlength="600" placeholder='e.g. "leaving my area at 9 for office"'></textarea>
+      <textarea id="box" rows="1" maxlength="600" aria-label="Describe your commute" placeholder='e.g. "leaving my area at 9 for office"'></textarea>
       <button id="post" class="post-btn" aria-label="Post">
         <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
           <path d="M9 13.5V4.5M4.5 9L9 4.5 13.5 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>

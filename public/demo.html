@@ -1,3 +1,6 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
 <meta charset="UTF-8">
 <title>Depart Demo</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -42,7 +45,7 @@ html,body{height:100%;background:#111;display:flex;align-items:center;justify-co
 #ftl{position:absolute;inset:0;z-index:400;pointer-events:none;overflow:hidden}
 
 /* ══ S0 WELCOME — real video wave bg ══ */
-#s0{background:#0C0A08;overflow:hidden}
+#s0{background:radial-gradient(120% 80% at 50% 110%,#3a2a18 0%,#1a1208 45%,#0C0A08 100%);overflow:hidden}
 #wavevideo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;image-rendering:auto;-webkit-filter:blur(0);filter:blur(0) contrast(1.05) brightness(1.05)}
 #wavecanvas{display:none}
 /* Gradient: dark at very top (status bar) + faint vignette at sides — waves fully visible in middle */
@@ -534,7 +537,7 @@ html,body{height:100%;background:#111;display:flex;align-items:center;justify-co
 
 <!-- ══ S0: WELCOME — live beige wave, text floats on it ══ -->
 <div class="sld" id="s0">
-  <video id="wavevideo" src="/wave-4k.mp4" autoplay loop muted playsinline></video>
+  <!-- wave background is CSS-only: the old /wave-4k.mp4 asset was never shipped -->
   <canvas id="wavecanvas" style="display:none"></canvas>
   <div id="waveoverlay"></div>
   <div class="w-wrap">
@@ -1190,11 +1193,12 @@ function parseTime(text){
 }
 
 // ── Terminal helpers ──
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function tl(type,text){
   const cl=document.getElementById('clines');
   const el=document.createElement('div');el.className='tl';
-  if(type==='sys')el.innerHTML=`<span class="ts">SYS</span> ${text}`;
-  else if(type==='usr'){el.innerHTML=`<span class="tu">›</span> ${text}`;el.classList.add('usr');}
+  if(type==='sys')el.innerHTML=`<span class="ts">SYS</span> ${esc(text)}`;
+  else if(type==='usr'){el.innerHTML=`<span class="tu">›</span> ${esc(text)}`;el.classList.add('usr');}
   else if(type==='gap')el.classList.add('gap');
   cl.appendChild(el);sc();return el;
 }
@@ -1282,7 +1286,7 @@ async function sendMsg(){
       await sleep(300);
       const cl2=document.getElementById('clines');
       const rsel2=document.createElement('div');rsel2.className='tl';
-      rsel2.innerHTML=`<div class="rs-wrap"><span class="rs-from">${fmtLoc(fromStr)}</span><span class="rs-arr">&#8594;</span><span class="rs-to">${fmtLoc(toStr)}</span>${depTime?`<span class="rs-time"> · ${fmtTime(depTime)}</span>`:''}</div>`;
+      rsel2.innerHTML=`<div class="rs-wrap"><span class="rs-from">${esc(fmtLoc(fromStr))}</span><span class="rs-arr">&#8594;</span><span class="rs-to">${esc(fmtLoc(toStr))}</span>${depTime?`<span class="rs-time"> · ${fmtTime(depTime)}</span>`:''}</div>`;
       cl2.appendChild(rsel2);sc();
       await sleep(250);
       await afterBothLocs();ciEnable();return;
@@ -1759,3 +1763,5 @@ renderBC();
 
 
 </script>
+</body>
+</html>
