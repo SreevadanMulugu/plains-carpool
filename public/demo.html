@@ -1565,9 +1565,10 @@ async function bookRide(){
     } else {
       document.getElementById('dc-eta').textContent='SEAT LOCKED';
     }
-    // update pool
+    // update pool (escape API-provided name/time: they are attacker-controlled)
+    const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     document.getElementById('s2-rp-cards').innerHTML=
-      `<div class="rp-card rp-matched"><div class="rp-av">${mn[0]}</div><div class="rp-body"><div class="rp-n">${mn}</div><div class="rp-dep">MATCHED · ${isr3?'YOUR DRIVER':'YOUR RIDER'}</div></div><div class="rp-t">${mt}</div></div>`+
+      `<div class="rp-card rp-matched"><div class="rp-av">${esc(mn[0])}</div><div class="rp-body"><div class="rp-n">${esc(mn)}</div><div class="rp-dep">MATCHED · ${isr3?'YOUR DRIVER':'YOUR RIDER'}</div></div><div class="rp-t">${esc(mt)}</div></div>`+
       `<div class="rp-card"><div class="rp-av">S</div><div class="rp-body"><div class="rp-n">SAI KUMAR</div><div class="rp-dep">NEARBY</div></div><div class="rp-t">08:30</div></div>`+
       `<div class="rp-card"><div class="rp-av">V</div><div class="rp-body"><div class="rp-n">VENKAT R.</div><div class="rp-dep">NEARBY</div></div><div class="rp-t">09:00</div></div>`;
     document.getElementById('s2-riders-lbl').textContent='YOUR COMMUTE POOL';
