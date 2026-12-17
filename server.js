@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
-import { timingSafeEqual, randomInt, createHmac } from 'node:crypto';
+import { timingSafeEqual, randomInt } from 'node:crypto';
 // The actual fix for gemma4's core unreliability lives inside the tool-loop parsers
 // in lib/ai.js: it's a hard, code-enforced rule (zero tool calls made + a place
 // claimed = untrusted, auto-escalate to Maps grounding) rather than a keyword guess about
@@ -334,70 +334,6 @@ app.post('/api/match/taker-confirm', requireIdentity, async (req, res, next) => 
   } catch (e) { next(e); }
 });
 
-// ── Rides & payment ─────────────────────────────────────────────────────────
-// Free tier: one ride per day. Beyond that you spend paid ride credits, topped up
-// through Razorpay (Checkout runs in a WebView, so no native payment SDK is needed).
-const RIDE_PACKS = { 5: 5000, 20: 16000 }; // rides -> price in paise (₹50 / ₹160)
-
-function razorpayAuth() {
-  const id = process.env.RAZORPAY_KEY_ID;
-  const secret = process.env.RAZORPAY_KEY_SECRET;
-  if (!id || !secret) return null;
-  return { id, secret, header: `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}` };
-}
-
-app.get('/api/pay/wallet', requireIdentity, async (req, res, next) => { try {
-  res.json({
-    ok: true,
-    ...(await db.getRideWallet(req.identity.id)),
-    packs: Object.fromEntries(Object.entries(RIDE_PACKS).map(([rides, paise]) => [rides, paise / 100])),
-  });
-  } catch (e) { next(e); }
-});
-
-app.post('/api/pay/order', requireIdentity, rateLimit({ max: 10 }), async (req, res, next) => { try {
-  const rp = razorpayAuth();
-  if (!rp) return res.status(503).json({ ok: false, error: 'payments not configured yet' });
-  const rides = Number(req.body?.rides);
-  const paise = RIDE_PACKS[rides];
-  if (!paise) return res.status(400).json({ ok: false, error: 'unknown pack' });
-  const r = await fetch('https://api.razorpay.com/v1/orders', {
-    method: 'POST',
-    headers: { Authorization: rp.header, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      amount: paise, currency: 'INR',
-      receipt: `rides-${Date.now()}`,
-      notes: { identityId: req.identity.id, rides: String(rides) },
-    }),
-  });
-  const order = await r.json().catch(() => null);
-  if (!r.ok || !order?.id) return res.status(502).json({ ok: false, error: order?.error?.description || 'could not create payment order' });
-  res.json({ ok: true, orderId: order.id, amount: paise, currency: 'INR', keyId: rp.id, rides });
-  } catch (e) { next(e); }
-});
-
-// Verifies Razorpay's HMAC signature and credits the rides from the order's own
-// server-side notes - never from what the client claims.
-app.post('/api/pay/verify', requireIdentity, rateLimit({ max: 10 }), async (req, res, next) => { try {
-  const rp = razorpayAuth();
-  if (!rp) return res.status(503).json({ ok: false, error: 'payments not configured yet' });
-  const { orderId, paymentId, signature } = req.body || {};
-  if (!orderId || !paymentId || !signature) return res.status(400).json({ ok: false, error: 'orderId, paymentId and signature are required' });
-  const expected = createHmac('sha256', rp.secret).update(`${orderId}|${paymentId}`).digest('hex');
-  const got = Buffer.from(String(signature));
-  const want = Buffer.from(expected);
-  if (got.length !== want.length || !timingSafeEqual(got, want)) return res.status(400).json({ ok: false, error: 'invalid payment signature' });
-  const r = await fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(orderId)}`, { headers: { Authorization: rp.header } });
-  const order = await r.json().catch(() => null);
-  if (!order?.notes?.identityId || order.notes.identityId !== req.identity.id) {
-    return res.status(403).json({ ok: false, error: 'order does not belong to you' });
-  }
-  const rides = Math.max(0, Math.min(1000, Number(order.notes.rides) || 0));
-  await db.addRideCredits(req.identity.id, rides);
-  res.json({ ok: true, rides });
-  } catch (e) { next(e); }
-});
-
 // POST { profileId, time } — correct the departure time on your own posted profile
 // (the app asks when the message had no time) and re-score it immediately, so the
 // matches aren't computed against a time-less profile.
@@ -706,17 +642,6 @@ app.post('/api/submit', rateLimit({ max: 20 }), async (req, res, next) => { try 
   // vehicle + plate come from the mobile app's compose dock (giver-only fields)
   if (vehicle) parsed.vehicle = vehicle;
   if (plate) parsed.plate = plate;
-  // One free ride a day, then paid credits. Charged only for a genuinely new route
-  // (a resubmit of the same commute is a dedup update, not a second ride) and only
-  // once the post is actually going on the board (a parse failure costs nothing).
-  const fingerprint = db.routeFingerprint(role, originPoint, destPoint, parsed.time, parsed.date, parsed.days);
-  const alreadyPosted = await db.findActiveProfileByIdentityRoute(identity.id, role, fingerprint);
-  if (!alreadyPosted) {
-    const ride = await db.consumeRide(identity.id);
-    if (!ride.ok) {
-      return res.status(402).json({ ok: false, paymentRequired: true, error: "today's free ride is used - top up to keep going" });
-    }
-  }
   // Optional UPI handle so matched riders can pay their share directly. Invalid
   // values are ignored rather than failing the whole post.
   if (upiId && role === 'giver') await db.setIdentityUpi(identity.id, upiId).catch(() => false);
