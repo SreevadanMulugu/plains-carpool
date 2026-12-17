@@ -1,13 +1,15 @@
 import 'dotenv/config';
 import express from 'express';
 import { timingSafeEqual } from 'node:crypto';
-// The actual fix for gemma4's core unreliability lives inside parseCommuteWithOpenAITools
-// itself now, not here: it's a hard, code-enforced rule (zero tool calls made + a place
+// The actual fix for gemma4's core unreliability lives inside the tool-loop parsers
+// in lib/ai.js: it's a hard, code-enforced rule (zero tool calls made + a place
 // claimed = untrusted, auto-escalate to Maps grounding) rather than a keyword guess about
 // which messages "look like" they need it. A regex for "exit"/"toll" only catches that
 // one pattern — the real rule the user wants is generic: ANY unverified place claim is a
 // violation, whatever the message says. So this file just calls the parser directly.
-import { parseCommuteWithOpenAITools as parseCommuteWithTools } from './lib/ai.js';
+// parseCommute dispatches on AI_PROVIDER (gemini by default); do not hardcode a vendor
+// here again — that is what silently pinned production to an out-of-credits Ollama key.
+import { parseCommute as parseCommuteWithTools } from './lib/ai.js';
 import { geocodeCandidates, haversineKm, resolveAreaIfBare } from './lib/geocode.js';
 import { scoreRouteMatch } from './lib/match.js';
 import { getRoute } from './lib/route.js';
