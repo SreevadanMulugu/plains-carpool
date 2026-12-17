@@ -613,7 +613,7 @@ app.post('/api/match', async (req, res, next) => { try {
 // a 4-digit pickup PIN the taker reads aloud and the giver enters to confirm boarding —
 // no phone numbers exchanged between two people who've never met.
 app.post('/api/submit', rateLimit({ max: 20 }), async (req, res, next) => { try {
-  const { text, role, region, overrides, contact, vehicle, plate } = req.body;
+  const { text, role, region, overrides, contact, vehicle, plate, upiId } = req.body;
   if (!text || !text.trim()) return res.status(400).json({ ok: false, error: 'text is required' });
   if (role !== 'taker' && role !== 'giver') return res.status(400).json({ ok: false, error: 'role must be "taker" or "giver"' });
   if (!contact?.phone && !contact?.email) return res.status(400).json({ ok: false, error: 'contact.phone or contact.email is required' });
@@ -717,6 +717,9 @@ app.post('/api/submit', rateLimit({ max: 20 }), async (req, res, next) => { try 
       return res.status(402).json({ ok: false, paymentRequired: true, error: "today's free ride is used - top up to keep going" });
     }
   }
+  // Optional UPI handle so matched riders can pay their share directly. Invalid
+  // values are ignored rather than failing the whole post.
+  if (upiId && role === 'giver') await db.setIdentityUpi(identity.id, upiId).catch(() => false);
   const stored = await db.upsertProfile(identity.id, { ...parsed, role }, { originPoint, destPoint, viaPoint }, reg);
 
   // Matching is asymmetric (taker's pickup/dropoff checked against the giver's route),
@@ -732,21 +735,56 @@ app.post('/api/submit', rateLimit({ max: 20 }), async (req, res, next) => { try 
   } catch (e) { next(e); }
 });
 
-// GET /api/giver/pickups?profileId=X → taker pickup coords for the giver's live map
+// Shortest sensible pickup order for a driver starting at `from`: nearest neighbour
+// then 2-opt. Tiny N, and it saves the driver from planning the route by hand.
+function orderStops(stops, from) {
+  if (!from || stops.length < 2) return stops;
+  const remaining = [...stops];
+  const ordered = [];
+  let cur = from;
+  while (remaining.length) {
+    let best = 0;
+    for (let i = 1; i < remaining.length; i++) {
+      if (haversineKm(cur, remaining[i]) < haversineKm(cur, remaining[best])) best = i;
+    }
+    const next = remaining.splice(best, 1)[0];
+    ordered.push(next); cur = next;
+  }
+  for (let pass = 0; pass < 10; pass++) {
+    let improved = false;
+    for (let i = 0; i < ordered.length - 1; i++) {
+      for (let j = i + 1; j < ordered.length; j++) {
+        const prev = i === 0 ? from : ordered[i - 1];
+        const after = j + 1 < ordered.length ? ordered[j + 1] : null;
+        const before = haversineKm(prev, ordered[i]) + (after ? haversineKm(ordered[j], after) : 0);
+        const swapped = haversineKm(prev, ordered[j]) + (after ? haversineKm(ordered[i], after) : 0);
+        if (swapped < before - 1e-9) {
+          ordered.splice(i, j - i + 1, ...ordered.slice(i, j + 1).reverse());
+          improved = true;
+        }
+      }
+    }
+    if (!improved) break;
+  }
+  return ordered;
+}
+
+// GET /api/giver/pickups?profileId=X&lat=..&lon=.. → taker pickup coords for the
+// giver's live map, already in the best visiting order from the driver's position.
 app.get('/api/giver/pickups', requireIdentity, async (req, res, next) => { try {
   const { profileId } = req.query;
   if (!(await requireProfileOwnership(req, res, profileId))) return;
   const takers = await db.getMatchedTakersForGiver(profileId);
-  res.json({
-    ok: true,
-    pickups: takers
-      .filter(t => t.origin_lat != null)
-      .map(t => ({
-        lat: t.origin_lat,
-        lon: t.origin_lon,
-        label: t.taker_name ? t.taker_name.split(' ')[0] : 'Pickup',
-      })),
-  });
+  const lat = Number(req.query.lat), lon = Number(req.query.lon);
+  const from = Number.isFinite(lat) && Number.isFinite(lon) ? { lat, lon } : null;
+  const stops = takers
+    .filter(t => t.origin_lat != null)
+    .map(t => ({
+      lat: t.origin_lat,
+      lon: t.origin_lon,
+      label: t.taker_name ? t.taker_name.split(' ')[0] : 'Pickup',
+    }));
+  res.json({ ok: true, pickups: orderStops(stops, from) });
   } catch (e) { next(e); }
 });
 
