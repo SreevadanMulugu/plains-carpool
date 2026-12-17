@@ -360,6 +360,16 @@ app.post('/api/match/taker-confirm', requireIdentity, async (req, res, next) => 
   } catch (e) { next(e); }
 });
 
+// POST { takerProfileId, giverProfileId } - cancel a confirmed ride before pickup.
+app.post('/api/match/taker-cancel', requireIdentity, async (req, res, next) => { try {
+  const { takerProfileId, giverProfileId } = req.body || {};
+  if (!takerProfileId || !giverProfileId) return res.status(400).json({ ok: false, error: 'takerProfileId and giverProfileId required' });
+  if (!(await requireProfileOwnership(req, res, takerProfileId))) return;
+  await db.takerCancelMatch(takerProfileId, giverProfileId);
+  res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
 // POST { profileId, time } — correct the departure time on your own posted profile
 // (the app asks when the message had no time) and re-score it immediately, so the
 // matches aren't computed against a time-less profile.
