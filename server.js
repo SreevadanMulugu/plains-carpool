@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
-import { timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual, randomInt, createHmac } from 'node:crypto';
 // The actual fix for gemma4's core unreliability lives inside the tool-loop parsers
 // in lib/ai.js: it's a hard, code-enforced rule (zero tool calls made + a place
 // claimed = untrusted, auto-escalate to Maps grounding) rather than a keyword guess about
@@ -18,6 +18,7 @@ import { startDailyMatchJob, runDailyMatchJob, runPreDepartureCheck } from './li
 import { VAPID_PUBLIC_KEY, sendPush, sendExpoPush } from './lib/push.js';
 import { startEtaWatcher, checkEtasAndNotify, getRouteEtaMinutes, etaTimeStr } from './lib/eta.js';
 import { installFetchTimeout } from './lib/http.js';
+import { normalizeEmail, hashEmailCode, sendVerificationEmail } from './lib/mail.js';
 
 // Every outbound call gets a hard timeout so one slow upstream can't exhaust the
 // serverless function budget.
@@ -111,6 +112,53 @@ app.get('/api/config', (req, res) => {
     googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || null,
     vapidPublicKey: VAPID_PUBLIC_KEY || null,
   });
+});
+
+// POST /api/auth/email/start { email } -> emails a 6-digit sign-in code.
+// Email is the free verification channel (Orangepost/Resend-compatible), replacing
+// the unverifiable "whoever knows the phone number claims it" model.
+app.post('/api/auth/email/start', rateLimit({ max: 5 }), async (req, res, next) => { try {
+  const email = normalizeEmail(req.body?.email);
+  if (!email) return res.status(400).json({ ok: false, error: 'a valid email is required' });
+  // Open to anyone by default. A deployment that wants a closed circle (one company,
+  // one campus) can set COMPANY_EMAIL_DOMAINS="acme.com,acme.in" and only those
+  // emails are accepted.
+  const allowed = (process.env.COMPANY_EMAIL_DOMAINS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  if (allowed.length && !allowed.includes(email.split('@')[1])) {
+    return res.status(403).json({ ok: false, error: `use your company email (${allowed.map(d => '@' + d).join(' or ')})` });
+  }
+  const code = String(randomInt(100000, 1000000));
+  await db.upsertEmailCode(email, hashEmailCode(email, code), Date.now() + 10 * 60 * 1000);
+  const sent = await sendVerificationEmail(email, code);
+  res.json({ ok: true, sent: sent.sent });
+  } catch (e) { next(e); }
+});
+
+// POST /api/auth/email/verify { email, code, name?, phone? } -> signs in (or creates)
+// the identity for that email and returns a session token.
+app.post('/api/auth/email/verify', rateLimit({ max: 10 }), async (req, res, next) => { try {
+  const email = normalizeEmail(req.body?.email);
+  const code = String(req.body?.code || '').trim();
+  const { name, phone } = req.body || {};
+  if (!email || !/^\d{6}$/.test(code)) return res.status(400).json({ ok: false, error: 'email and 6-digit code required' });
+
+  const row = await db.getEmailCode(email);
+  if (!row || row.expires_at < Date.now() || row.attempts >= 5) {
+    await db.deleteEmailCode(email);
+    return res.status(401).json({ ok: false, error: 'code expired - request a new one' });
+  }
+  if (row.code_hash !== hashEmailCode(email, code)) {
+    await db.bumpEmailCodeAttempts(email);
+    return res.status(401).json({ ok: false, error: 'wrong code' });
+  }
+  await db.deleteEmailCode(email);
+
+  const identity = await db.getOrCreateIdentityByEmail(email, name);
+  const sessionToken = await db.rotateIdentitySecret(identity.id);
+  // Phone is stored as contact info only, and only after the email proved ownership.
+  if (phone) await db.setIdentityPhone(identity.id, phone).catch(() => false);
+  res.json({ ok: true, identityId: identity.id, sessionToken, name: identity.name ?? name ?? null, email });
+  } catch (e) { next(e); }
 });
 
 // POST /api/session { identityId } or { phone } -> returns/validates the device's
@@ -286,6 +334,70 @@ app.post('/api/match/taker-confirm', requireIdentity, async (req, res, next) => 
   } catch (e) { next(e); }
 });
 
+// ── Rides & payment ─────────────────────────────────────────────────────────
+// Free tier: one ride per day. Beyond that you spend paid ride credits, topped up
+// through Razorpay (Checkout runs in a WebView, so no native payment SDK is needed).
+const RIDE_PACKS = { 5: 5000, 20: 16000 }; // rides -> price in paise (₹50 / ₹160)
+
+function razorpayAuth() {
+  const id = process.env.RAZORPAY_KEY_ID;
+  const secret = process.env.RAZORPAY_KEY_SECRET;
+  if (!id || !secret) return null;
+  return { id, secret, header: `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}` };
+}
+
+app.get('/api/pay/wallet', requireIdentity, async (req, res, next) => { try {
+  res.json({
+    ok: true,
+    ...(await db.getRideWallet(req.identity.id)),
+    packs: Object.fromEntries(Object.entries(RIDE_PACKS).map(([rides, paise]) => [rides, paise / 100])),
+  });
+  } catch (e) { next(e); }
+});
+
+app.post('/api/pay/order', requireIdentity, rateLimit({ max: 10 }), async (req, res, next) => { try {
+  const rp = razorpayAuth();
+  if (!rp) return res.status(503).json({ ok: false, error: 'payments not configured yet' });
+  const rides = Number(req.body?.rides);
+  const paise = RIDE_PACKS[rides];
+  if (!paise) return res.status(400).json({ ok: false, error: 'unknown pack' });
+  const r = await fetch('https://api.razorpay.com/v1/orders', {
+    method: 'POST',
+    headers: { Authorization: rp.header, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      amount: paise, currency: 'INR',
+      receipt: `rides-${Date.now()}`,
+      notes: { identityId: req.identity.id, rides: String(rides) },
+    }),
+  });
+  const order = await r.json().catch(() => null);
+  if (!r.ok || !order?.id) return res.status(502).json({ ok: false, error: order?.error?.description || 'could not create payment order' });
+  res.json({ ok: true, orderId: order.id, amount: paise, currency: 'INR', keyId: rp.id, rides });
+  } catch (e) { next(e); }
+});
+
+// Verifies Razorpay's HMAC signature and credits the rides from the order's own
+// server-side notes - never from what the client claims.
+app.post('/api/pay/verify', requireIdentity, rateLimit({ max: 10 }), async (req, res, next) => { try {
+  const rp = razorpayAuth();
+  if (!rp) return res.status(503).json({ ok: false, error: 'payments not configured yet' });
+  const { orderId, paymentId, signature } = req.body || {};
+  if (!orderId || !paymentId || !signature) return res.status(400).json({ ok: false, error: 'orderId, paymentId and signature are required' });
+  const expected = createHmac('sha256', rp.secret).update(`${orderId}|${paymentId}`).digest('hex');
+  const got = Buffer.from(String(signature));
+  const want = Buffer.from(expected);
+  if (got.length !== want.length || !timingSafeEqual(got, want)) return res.status(400).json({ ok: false, error: 'invalid payment signature' });
+  const r = await fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(orderId)}`, { headers: { Authorization: rp.header } });
+  const order = await r.json().catch(() => null);
+  if (!order?.notes?.identityId || order.notes.identityId !== req.identity.id) {
+    return res.status(403).json({ ok: false, error: 'order does not belong to you' });
+  }
+  const rides = Math.max(0, Math.min(1000, Number(order.notes.rides) || 0));
+  await db.addRideCredits(req.identity.id, rides);
+  res.json({ ok: true, rides });
+  } catch (e) { next(e); }
+});
+
 // POST { profileId, time } — correct the departure time on your own posted profile
 // (the app asks when the message had no time) and re-score it immediately, so the
 // matches aren't computed against a time-less profile.
@@ -297,6 +409,18 @@ app.post('/api/profile/time', requireIdentity, async (req, res, next) => { try {
   if (!profile) return res.status(404).json({ ok: false, error: 'profile not found' });
   const matches = await matchAndNotify(profile).catch(() => []);
   res.json({ ok: true, profile, matches });
+  } catch (e) { next(e); }
+});
+
+// POST { matchedProfileId, reason? } - block & report the person behind a match.
+// Mutual: neither side is ever matched with the other again, and open notifications
+// between them are dropped.
+app.post('/api/match/block', requireIdentity, async (req, res, next) => { try {
+  const { matchedProfileId, reason } = req.body || {};
+  if (!matchedProfileId) return res.status(400).json({ ok: false, error: 'matchedProfileId required' });
+  const done = await db.blockProfileIdentity(req.identity.id, matchedProfileId, String(reason || '').slice(0, 500));
+  if (!done) return res.status(404).json({ ok: false, error: 'profile not found' });
+  res.json({ ok: true });
   } catch (e) { next(e); }
 });
 
@@ -376,13 +500,15 @@ async function resolvePoint(placeName, region) {
 // and returns the same `matches` shape both callers send to the frontend.
 async function matchAndNotify(stored) {
   const opposite = stored.role === 'taker' ? 'giver' : 'taker';
-  const [oppositeProfiles, skipped] = await Promise.all([
+  const [oppositeProfiles, skipped, blocked] = await Promise.all([
     db.getActiveProfiles(opposite),
     db.getSkippedProfileIds(stored.id),
+    db.getBlockedIdentityIds(stored.identity_id),
   ]);
-  // Never pair a person with their own other profile, and never resurrect a pair
-  // the user explicitly skipped.
-  const candidates = oppositeProfiles.filter(c => c.identity_id !== stored.identity_id && !skipped.has(c.id));
+  // Never pair a person with their own other profile, a pair they skipped, or
+  // someone either side blocked/reported.
+  const candidates = oppositeProfiles.filter(c =>
+    c.identity_id !== stored.identity_id && !skipped.has(c.id) && !blocked.has(String(c.identity_id)));
   const scored = await Promise.all(
     candidates.map(async candidate => {
       const [taker, giver] = stored.role === 'taker' ? [stored, candidate] : [candidate, stored];
@@ -490,12 +616,14 @@ app.post('/api/submit', rateLimit({ max: 20 }), async (req, res, next) => { try 
   const { text, role, region, overrides, contact, vehicle, plate } = req.body;
   if (!text || !text.trim()) return res.status(400).json({ ok: false, error: 'text is required' });
   if (role !== 'taker' && role !== 'giver') return res.status(400).json({ ok: false, error: 'role must be "taker" or "giver"' });
-  if (!contact?.phone) return res.status(400).json({ ok: false, error: 'contact.phone is required' });
+  if (!contact?.phone && !contact?.email) return res.status(400).json({ ok: false, error: 'contact.phone or contact.email is required' });
   const reg = (region && region.trim()) || 'Hyderabad, Telangana, India';
 
-  // Look the identity up WITHOUT mutating it first: a bare phone number must never
-  // rename or touch someone else's row before the bearer token is verified.
-  let identity = await db.findIdentityByPhone(contact.phone);
+  // Look the identity up WITHOUT mutating it first: a bare phone number or email
+  // must never rename or touch someone else's row before the bearer token is verified.
+  // Email-verified accounts are addressed by email; everything else by phone.
+  let identity = contact.email ? await db.getIdentityByEmail(String(contact.email).trim().toLowerCase()) : null;
+  if (!identity) identity = await db.findIdentityByPhone(contact.phone);
   if (identity) {
     // Returning device: the token is required. The client claims one through
     // POST /api/session, so a failed submit can never lock the device out.
@@ -505,6 +633,9 @@ app.post('/api/submit', rateLimit({ max: 20 }), async (req, res, next) => { try 
     // Name is only accepted from an authenticated owner; a secret-less legacy row
     // can be claimed later through /api/session, so don't let it be renamed here.
     await db.touchIdentity(identity.id, identity.secret_hash ? contact.name : undefined);
+  } else if (contact.email) {
+    // An email we don't know is never turned into a new phone identity behind the user's back.
+    return res.status(401).json({ ok: false, error: 'sign in with your email again' });
   } else {
     identity = await db.getOrCreateIdentity(contact.phone, contact.name);
   }
@@ -575,6 +706,17 @@ app.post('/api/submit', rateLimit({ max: 20 }), async (req, res, next) => { try 
   // vehicle + plate come from the mobile app's compose dock (giver-only fields)
   if (vehicle) parsed.vehicle = vehicle;
   if (plate) parsed.plate = plate;
+  // One free ride a day, then paid credits. Charged only for a genuinely new route
+  // (a resubmit of the same commute is a dedup update, not a second ride) and only
+  // once the post is actually going on the board (a parse failure costs nothing).
+  const fingerprint = db.routeFingerprint(role, originPoint, destPoint, parsed.time, parsed.date, parsed.days);
+  const alreadyPosted = await db.findActiveProfileByIdentityRoute(identity.id, role, fingerprint);
+  if (!alreadyPosted) {
+    const ride = await db.consumeRide(identity.id);
+    if (!ride.ok) {
+      return res.status(402).json({ ok: false, paymentRequired: true, error: "today's free ride is used - top up to keep going" });
+    }
+  }
   const stored = await db.upsertProfile(identity.id, { ...parsed, role }, { originPoint, destPoint, viaPoint }, reg);
 
   // Matching is asymmetric (taker's pickup/dropoff checked against the giver's route),

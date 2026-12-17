@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Depart payment</title>
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+<style>
+  body { margin: 0; background: #0D0D0D; color: #EEF0FA; font-family: system-ui, sans-serif;
+         display: flex; align-items: center; justify-content: center; height: 100vh; }
+  p { font-size: 14px; opacity: .7; }
+</style>
+</head>
+<body>
+<p id="msg">Opening payment…</p>
+<script>
+  // Runs inside the app's WebView. The app sends the signed payment back through
+  // window.ReactNativeWebView, and the server verifies the signature - this page
+  // never decides that a payment succeeded.
+  const q = new URLSearchParams(location.search);
+  const post = data => window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify(data));
+  const msg = document.getElementById('msg');
+
+  if (!q.get('key') || !q.get('order')) {
+    msg.textContent = 'Missing payment details.';
+  } else {
+    const rzp = new Razorpay({
+      key: q.get('key'),
+      order_id: q.get('order'),
+      amount: Number(q.get('amount') || 0),
+      currency: 'INR',
+      name: 'Depart',
+      description: `Ride credits (${q.get('rides') || ''})`,
+      theme: { color: '#F07020' },
+      handler: r => post({
+        orderId: r.razorpay_order_id,
+        paymentId: r.razorpay_payment_id,
+        signature: r.razorpay_signature,
+      }),
+      modal: { ondismiss: () => post({ cancelled: true }) },
+    });
+    rzp.on('payment.failed', r => {
+      msg.textContent = 'Payment failed.';
+      post({ cancelled: true, failed: true, reason: r && r.error && r.error.description });
+    });
+    rzp.open();
+  }
+</script>
+</body>
+</html>

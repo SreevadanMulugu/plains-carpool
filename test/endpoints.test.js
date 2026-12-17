@@ -116,6 +116,10 @@ test('every identity endpoint rejects unauthenticated calls', async () => {
     ['POST', '/api/match/taker-confirm', { takerProfileId: 'x', giverProfileId: 'y' }],
     ['POST', '/api/match/taker-skip', { takerProfileId: 'x', giverProfileId: 'y' }],
     ['POST', '/api/profile/time', { profileId: owner.profileId, time: '09:30' }],
+    ['GET', '/api/pay/wallet'],
+    ['POST', '/api/pay/order', { rides: 5 }],
+    ['POST', '/api/pay/verify', { orderId: 'x', paymentId: 'y', signature: 'z' }],
+    ['POST', '/api/match/block', { matchedProfileId: 'x' }],
   ];
   for (const [method, url, body] of cases) {
     const { status } = await req(method, url, { body });
@@ -254,4 +258,20 @@ test('owner can correct the departure time on their profile', async () => {
   assert.equal(json.ok, true);
   assert.equal(json.profile.time, '09:45');
   assert.equal((await req('POST', '/api/profile/time', { who: owner, body: { profileId: owner.profileId } })).status, 400);
+});
+
+test('free ride is once per day, then paid credits', async () => {
+  const id = await db.getOrCreateIdentity('7770003333', 'Tier');
+  assert.equal((await db.consumeRide(id.id)).ok, true);
+  assert.equal((await db.consumeRide(id.id)).ok, false);
+  await db.addRideCredits(id.id, 2);
+  assert.equal((await db.consumeRide(id.id)).ok, true);
+  assert.equal((await db.getRideWallet(id.id)).credits, 1);
+});
+
+test('payment endpoints degrade cleanly when Razorpay is not configured', async () => {
+  assert.equal((await req('POST', '/api/pay/order', { who: owner, body: { rides: 5 } })).status, 503);
+  const wallet = await req('GET', '/api/pay/wallet', { who: owner });
+  assert.equal(wallet.status, 200);
+  assert.equal(wallet.json.ok, true);
 });
