@@ -188,6 +188,34 @@ app.post('/api/auth/google', rateLimit({ max: 10 }), async (req, res, next) => {
 });
 
 
+// ---------- Saved places ----------
+// The places behind quick chips (home, office, gym…). Kept per identity so they
+// follow the person across devices, with coordinates so no map lookup is needed.
+
+app.get('/api/places', requireIdentity, async (req, res, next) => { try {
+  res.json({ ok: true, places: await db.listSavedPlaces(req.identity.id) });
+  } catch (e) { next(e); }
+});
+
+app.post('/api/places', requireIdentity, async (req, res, next) => { try {
+  const { label, lat, lon } = req.body || {};
+  const name = String(label || '').trim().toLowerCase().slice(0, 40);
+  if (!name || typeof lat !== 'number' || typeof lon !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return res.status(400).json({ ok: false, error: 'label, lat and lon are required' });
+  }
+  await db.saveSavedPlace(req.identity.id, name, lat, lon);
+  res.json({ ok: true, places: await db.listSavedPlaces(req.identity.id) });
+  } catch (e) { next(e); }
+});
+
+app.post('/api/places/delete', requireIdentity, async (req, res, next) => { try {
+  const id = Number(req.body?.id);
+  if (!id) return res.status(400).json({ ok: false, error: 'id required' });
+  await db.deleteSavedPlace(req.identity.id, id);
+  res.json({ ok: true, places: await db.listSavedPlaces(req.identity.id) });
+  } catch (e) { next(e); }
+});
+
 // session token. A device that has an identity but no secret yet claims one on first
 // call (legacy web clients and the native app); after that the token is required for
 // every identity-scoped endpoint.
