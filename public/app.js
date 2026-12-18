@@ -302,8 +302,8 @@ function loadLeaflet() {
   return mapsReadyPromise;
 }
 
-const MAP_TILES = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png';
-const MAP_ATTR = '© OpenStreetMap © CARTO';
+const MAP_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}';
+const MAP_ATTR = '© Esri © OpenStreetMap';
 
 function pinIcon(label, color) {
   return L.divIcon({ className: '',
@@ -315,7 +315,7 @@ function ensureMap(el, current, center = [17.4, 78.4], zoom = 11) {
   if (current && current._container === el) return current;
   if (current) { try { current.remove(); } catch {} }
   const m = L.map(el, { zoomControl: false }).setView(center, zoom);
-  L.tileLayer(MAP_TILES, { attribution: MAP_ATTR, subdomains: 'abcd', maxZoom: 19 }).addTo(m);
+  L.tileLayer(MAP_TILES, { attribution: MAP_ATTR, maxZoom: 16 }).addTo(m);
   return m;
 }
 
