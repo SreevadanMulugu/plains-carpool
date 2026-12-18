@@ -282,55 +282,73 @@ function showMatchOptions(notifications, contact) {
   });
 }
 
-// ── Google Maps ───────────────────────────────────────────────────────────────
+// ── Maps: Leaflet + OpenStreetMap tiles (free, no key) ───────────────────────
 let mapsReadyPromise = null;
-function loadGoogleMaps() {
+function loadLeaflet() {
   if (mapsReadyPromise) return mapsReadyPromise;
-  mapsReadyPromise = fetch('/api/config').then(r => r.json()).then(cfg => {
-    if (!cfg.googleMapsKey) throw new Error('no Google Maps key configured');
-    return new Promise((resolve, reject) => {
-      window.__pcMapsReady = resolve;
-      const s = document.createElement('script');
-      s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(cfg.googleMapsKey)}&loading=async&callback=__pcMapsReady`;
-      s.async = true; s.onerror = reject;
-      document.head.appendChild(s);
-    });
-  }).catch(err => {
-    mapsReadyPromise = null; // don't cache the failure forever
-    throw err;
-  });
+  mapsReadyPromise = new Promise((resolve, reject) => {
+    if (window.L) return resolve();
+    const css = document.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+    document.head.appendChild(css);
+    const s = document.createElement('script');
+    s.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error('leaflet failed'));
+    document.head.appendChild(s);
+  }).catch(err => { mapsReadyPromise = null; throw err; });
   return mapsReadyPromise;
 }
 
-let map = null, mapMarkers = [], mapPolyline = null;
+const MAP_TILES = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png';
+const MAP_ATTR = '© OpenStreetMap © CARTO';
 
-function clearMapOverlays() {
-  mapMarkers.forEach(m => m.setMap(null)); mapMarkers = [];
-  if (mapPolyline) { mapPolyline.setMap(null); mapPolyline = null; }
+function pinIcon(label, color) {
+  return L.divIcon({ className: '',
+    html: `<div style="display:flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:11px;background:${color};border:2px solid #fff;color:#fff;font:900 10px/1 ui-monospace,monospace">${label}</div>`,
+    iconSize: [22, 22], iconAnchor: [11, 11] });
 }
+
+function ensureMap(el, current, center = [17.4, 78.4], zoom = 11) {
+  if (current && current._container === el) return current;
+  if (current) { try { current.remove(); } catch {} }
+  const m = L.map(el, { zoomControl: false }).setView(center, zoom);
+  L.tileLayer(MAP_TILES, { attribution: MAP_ATTR, subdomains: 'abcd', maxZoom: 19 }).addTo(m);
+  return m;
+}
+
+function clearMapOverlays(m) {
+  if (!m) return;
+  m.eachLayer(l => { if (!(l instanceof L.TileLayer)) m.removeLayer(l); });
+}
+
+let map = null;
 
 async function showRoutePreview({ originPoint, destPoint, routeCoordinates }) {
   const mapEl = document.getElementById('map');
   if (!originPoint && !destPoint) { mapEl.style.display = 'none'; return; }
-  try { await loadGoogleMaps(); } catch { mapEl.style.display = 'none'; return; }
+  try { await loadLeaflet(); } catch { mapEl.style.display = 'none'; return; }
   mapEl.style.display = 'block';
-  if (!map) map = new google.maps.Map(mapEl, { zoom: 11, center: { lat: 17.4, lng: 78.4 } });
-  clearMapOverlays();
-  const bounds = new google.maps.LatLngBounds();
+  map = ensureMap(mapEl, map);
+  clearMapOverlays(map);
+  const pts = [];
   if (originPoint) {
-    mapMarkers.push(new google.maps.Marker({ position: { lat: originPoint.lat, lng: originPoint.lon }, map, label: 'A', title: originPoint.displayName }));
-    bounds.extend({ lat: originPoint.lat, lng: originPoint.lon });
+    L.marker([originPoint.lat, originPoint.lon], { icon: pinIcon('A', '#C84E17'), title: originPoint.displayName }).addTo(map);
+    pts.push([originPoint.lat, originPoint.lon]);
   }
   if (destPoint) {
-    mapMarkers.push(new google.maps.Marker({ position: { lat: destPoint.lat, lng: destPoint.lon }, map, label: 'B', title: destPoint.displayName }));
-    bounds.extend({ lat: destPoint.lat, lng: destPoint.lon });
+    L.marker([destPoint.lat, destPoint.lon], { icon: pinIcon('B', '#2458D8'), title: destPoint.displayName }).addTo(map);
+    pts.push([destPoint.lat, destPoint.lon]);
   }
   if (routeCoordinates?.length) {
-    const path = routeCoordinates.map(([lon, lat]) => ({ lat, lng: lon }));
-    mapPolyline = new google.maps.Polyline({ path, map, strokeColor: '#C84E17', strokeWeight: 3 });
-    path.forEach(p => bounds.extend(p));
+    const line = routeCoordinates.map(([lon, lat]) => [lat, lon]);
+    L.polyline(line, { color: '#C84E17', weight: 3, opacity: 0.9 }).addTo(map);
+    pts.push(...line);
   }
-  if (!bounds.isEmpty()) map.fitBounds(bounds, 40);
+  if (pts.length) map.fitBounds(L.latLngBounds(pts), { padding: [36, 36] });
+  setTimeout(() => map.invalidateSize(), 60);
 }
 
 // ── Region ───────────────────────────────────────────────────────────────────
@@ -348,20 +366,13 @@ if (!localStorage.getItem('pc_region') && navigator.geolocation && regionEl) {
   const initialRegion = regionEl?.value || '';
   navigator.geolocation.getCurrentPosition(async pos => {
     try {
-      const cfg = await fetch('/api/config').then(r => r.json());
-      if (!cfg.googleMapsKey) return;
       const { latitude: lat, longitude: lon } = pos.coords;
-      const res = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lon}&result_type=locality|administrative_area_level_2&key=${encodeURIComponent(cfg.googleMapsKey)}`);
-      const data = await res.json();
-      if (data.status !== 'OK' || !data.results?.[0]) return;
-      const comps = data.results[0].address_components;
-      const city = (comps.find(c => c.types.includes('locality')) || comps.find(c => c.types.includes('administrative_area_level_2')))?.long_name;
-      const state = comps.find(c => c.types.includes('administrative_area_level_1'))?.long_name;
+      const data = await fetch(`/api/places/reverse?lat=${lat}&lon=${lon}`).then(r => r.json());
+      if (!data.ok || !data.area) return;
       // Don't overwrite a region the person typed while we were geocoding.
-      if (city && state && regionEl && regionEl.value === initialRegion) {
-        const region = `${city}, ${state}, India`;
-        regionEl.value = region;
-        localStorage.setItem('pc_region', region);
+      if (regionEl && regionEl.value === initialRegion) {
+        regionEl.value = data.area;
+        localStorage.setItem('pc_region', data.area);
       }
     } catch {}
   }, () => {}, { timeout: 6000, maximumAge: 3600000 });
@@ -820,48 +831,35 @@ async function handleDepartureStart(profileId) {
   const started = await startLocationSharing(profileId, document.getElementById('locationStatus'));
   if (!started) return false;
 
-  try { await loadGoogleMaps(); } catch { return true; } // GPS sharing works without the map
+  try { await loadLeaflet(); } catch { return true; } // GPS sharing works without the map
   const mapEl = document.getElementById('journeyMap');
-  if (!mapEl || !window.google?.maps) return true;
+  if (!mapEl || !window.L) return true;
   mapEl.style.display = 'block';
-  journeyMapInstance = new google.maps.Map(mapEl, {
-    zoom: 13,
-    center: { lat: 17.4, lng: 78.4 },
-    mapTypeControl: false, streetViewControl: false, fullscreenControl: false,
-  });
+  journeyMapInstance = ensureMap(mapEl, journeyMapInstance, [17.4, 78.4], 13);
+  setTimeout(() => journeyMapInstance.invalidateSize(), 60);
 
   fetch(`/api/giver/pickups?profileId=${encodeURIComponent(profileId)}`, { headers: authHeaders() })
     .then(r => r.json())
     .then(data => {
       if (!data.ok || !data.pickups?.length) return;
-      const bounds = new google.maps.LatLngBounds();
+      const pts = [];
       data.pickups.forEach(p => {
-        const pos = { lat: p.lat, lng: p.lon };
-        new google.maps.Marker({
-          position: pos, map: journeyMapInstance,
-          label: { text: p.label, fontSize: '11px', fontWeight: 'bold' },
-          icon: { path: google.maps.SymbolPath.CIRCLE, scale: 10, fillColor: '#36965A', fillOpacity: 1, strokeColor: '#fff', strokeWeight: 2 },
-          title: `Pickup: ${p.label}`,
-        });
-        bounds.extend(pos);
+        L.marker([p.lat, p.lon], { icon: pinIcon(String(p.label || '·').slice(0, 3).toUpperCase(), '#36965A'), title: `Pickup: ${p.label}` })
+          .addTo(journeyMapInstance);
+        pts.push([p.lat, p.lon]);
       });
-      if (!bounds.isEmpty()) journeyMapInstance.fitBounds(bounds, 60);
+      if (pts.length) journeyMapInstance.fitBounds(L.latLngBounds(pts), { padding: [50, 50] });
     }).catch(() => {});
   return true;
 }
 
 function updateJourneyMap(lat, lng) {
   if (!journeyMapInstance) return;
-  const pos = { lat, lng };
-  journeyMapInstance.panTo(pos);
+  journeyMapInstance.panTo([lat, lng]);
   if (!giverMarker) {
-    giverMarker = new google.maps.Marker({
-      position: pos, map: journeyMapInstance,
-      icon: { path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW, scale: 5, fillColor: '#E05A1E', fillOpacity: 1, strokeColor: '#fff', strokeWeight: 1 },
-      title: 'You',
-    });
+    giverMarker = L.marker([lat, lng], { icon: pinIcon('▲', '#E05A1E'), title: 'You' }).addTo(journeyMapInstance);
   } else {
-    giverMarker.setPosition(pos);
+    giverMarker.setLatLng([lat, lng]);
   }
 }
 
@@ -1026,38 +1024,24 @@ async function runDemoJourney() {
       <button class="btn btn-stop" style="margin-top:8px" onclick="stopDemoMode()">Stop sharing</button>
     </div>`);
 
-  try { await loadGoogleMaps(); } catch { return; }
+  try { await loadLeaflet(); } catch { return; }
   const mapEl = document.getElementById('journeyMap');
-  if (!mapEl || !window.google?.maps) return;
+  if (!mapEl || !window.L) return;
 
-  demoMapInst = new google.maps.Map(mapEl, {
-    zoom: 14,
-    center: DEMO_WAYPOINTS[0],
-    mapTypeControl: false, streetViewControl: false, fullscreenControl: false,
-  });
+  demoMapInst = ensureMap(mapEl, demoMapInst, [DEMO_WAYPOINTS[0].lat, DEMO_WAYPOINTS[0].lng], 14);
+  setTimeout(() => demoMapInst.invalidateSize(), 60);
 
-  // Route polyline
-  new google.maps.Polyline({
-    path: DEMO_WAYPOINTS.map(w => ({ lat: w.lat, lng: w.lng })),
-    map: demoMapInst, strokeColor: '#C84E17', strokeWeight: 3, strokeOpacity: 0.65,
-  });
+  // Route line
+  L.polyline(DEMO_WAYPOINTS.map(w => [w.lat, w.lng]), { color: '#C84E17', weight: 3, opacity: 0.65 }).addTo(demoMapInst);
 
   // Priya's pickup pin
-  new google.maps.Marker({
-    position: DEMO_WAYPOINTS[3], map: demoMapInst,
-    label: { text: 'Priya', fontSize: '11px', fontWeight: 'bold', color: '#fff' },
-    icon: { path: google.maps.SymbolPath.CIRCLE, scale: 12, fillColor: '#36965A', fillOpacity: 1, strokeColor: '#fff', strokeWeight: 2 },
-  });
+  L.marker([DEMO_WAYPOINTS[3].lat, DEMO_WAYPOINTS[3].lng], { icon: pinIcon('P', '#36965A'), title: 'Priya' }).addTo(demoMapInst);
 
   // Destination pin
-  new google.maps.Marker({ position: DEMO_WAYPOINTS[6], map: demoMapInst, title: 'HITEC City' });
+  L.marker([DEMO_WAYPOINTS[6].lat, DEMO_WAYPOINTS[6].lng], { icon: pinIcon('D', '#2458D8'), title: 'HITEC City' }).addTo(demoMapInst);
 
   // Giver (you) marker
-  const giverMarker = new google.maps.Marker({
-    position: DEMO_WAYPOINTS[0], map: demoMapInst,
-    icon: { path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW, scale: 6, fillColor: '#C84E17', fillOpacity: 1, strokeColor: '#fff', strokeWeight: 2, rotation: 45 },
-    title: 'You (Ravi)',
-  });
+  const giverMarker = L.marker([DEMO_WAYPOINTS[0].lat, DEMO_WAYPOINTS[0].lng], { icon: pinIcon('▲', '#C84E17'), title: 'You (Ravi)' }).addTo(demoMapInst);
 
   // Simulate GPS movement — one waypoint every 1.4s
   let wpIdx = 0;
@@ -1067,8 +1051,8 @@ async function runDemoJourney() {
       return;
     }
     wpIdx++;
-    const pos = { lat: DEMO_WAYPOINTS[wpIdx].lat, lng: DEMO_WAYPOINTS[wpIdx].lng };
-    giverMarker.setPosition(pos);
+    const pos = [DEMO_WAYPOINTS[wpIdx].lat, DEMO_WAYPOINTS[wpIdx].lng];
+    giverMarker.setLatLng(pos);
     demoMapInst.panTo(pos);
 
     const statusEl = document.getElementById('locationStatus');
