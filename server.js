@@ -10,7 +10,7 @@ import { timingSafeEqual, randomInt } from 'node:crypto';
 // parseCommute dispatches on AI_PROVIDER (gemini by default); do not hardcode a vendor
 // here again — that is what silently pinned production to an out-of-credits Ollama key.
 import { parseCommute as parseCommuteWithTools } from './lib/ai.js';
-import { geocodeCandidates, haversineKm, resolveAreaIfBare, reverseArea } from './lib/geocode.js';
+import { geocodeCandidates, haversineKm, resolveAreaIfBare, reverseArea, searchPlacesRaw } from './lib/geocode.js';
 import { scoreRouteMatch } from './lib/match.js';
 import { getRoute } from './lib/route.js';
 import * as db from './lib/db.js';
@@ -204,7 +204,7 @@ app.get('/api/places/reverse', rateLimit({ max: 30 }), async (req, res, next) =>
 app.get('/api/places/search', rateLimit({ max: 30 }), async (req, res, next) => { try {
   const q = String(req.query.q || '').trim();
   if (q.length < 2) return res.json({ ok: true, places: [] });
-  const pts = await geocodeCandidates(q, String(req.query.region || 'Hyderabad, Telangana, India'), 5).catch(() => []);
+  const pts = await searchPlacesRaw(q, String(req.query.region || 'Hyderabad, Telangana, India'), 5).catch(() => []);
   // Collapse near-duplicates: the same mall/area often comes back several times
   // with slightly different labels. ~220 m apart counts as the same place.
   const kept = [];
