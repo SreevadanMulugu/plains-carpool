@@ -10,7 +10,7 @@ import { timingSafeEqual, randomInt } from 'node:crypto';
 // parseCommute dispatches on AI_PROVIDER (gemini by default); do not hardcode a vendor
 // here again — that is what silently pinned production to an out-of-credits Ollama key.
 import { parseCommute as parseCommuteWithTools } from './lib/ai.js';
-import { geocodeCandidates, haversineKm, resolveAreaIfBare } from './lib/geocode.js';
+import { geocodeCandidates, haversineKm, resolveAreaIfBare, reverseArea } from './lib/geocode.js';
 import { scoreRouteMatch } from './lib/match.js';
 import { getRoute } from './lib/route.js';
 import * as db from './lib/db.js';
@@ -194,6 +194,13 @@ app.post('/api/auth/google', rateLimit({ max: 10 }), async (req, res, next) => {
 
 // GET /api/places/search?q=... -> candidate places for the app's live picker.
 // One clear result is taken by the app automatically; several are shown to pick.
+// GET /api/places/reverse?lat=&lon= -> the real area name at a point.
+app.get('/api/places/reverse', rateLimit({ max: 30 }), async (req, res, next) => { try {
+  const lat = Number(req.query.lat), lon = Number(req.query.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return res.status(400).json({ ok: false, error: 'lat and lon required' });
+  res.json({ ok: true, area: await reverseArea(lat, lon) });
+  } catch (e) { next(e); } });
+
 app.get('/api/places/search', rateLimit({ max: 30 }), async (req, res, next) => { try {
   const q = String(req.query.q || '').trim();
   if (q.length < 2) return res.json({ ok: true, places: [] });
