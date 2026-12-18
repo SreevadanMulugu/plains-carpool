@@ -205,7 +205,14 @@ app.get('/api/places/search', rateLimit({ max: 30 }), async (req, res, next) => 
   const q = String(req.query.q || '').trim();
   if (q.length < 2) return res.json({ ok: true, places: [] });
   const pts = await geocodeCandidates(q, String(req.query.region || 'Hyderabad, Telangana, India'), 5).catch(() => []);
-  res.json({ ok: true, places: (pts || []).slice(0, 5).map(p => ({ label: p.displayName ?? p.label ?? q, lat: p.lat, lon: p.lon })) });
+  // Collapse near-duplicates: the same mall/area often comes back several times
+  // with slightly different labels. ~220 m apart counts as the same place.
+  const kept = [];
+  for (const p of pts || []) {
+    if (kept.some(k => Math.abs(k.lat - p.lat) < 0.002 && Math.abs(k.lon - p.lon) < 0.002)) continue;
+    kept.push(p);
+  }
+  res.json({ ok: true, places: kept.slice(0, 5).map(p => ({ label: p.displayName ?? p.label ?? q, lat: p.lat, lon: p.lon })) });
   } catch (e) { next(e); } });
 
 app.get('/api/places', requireIdentity, async (req, res, next) => { try {
