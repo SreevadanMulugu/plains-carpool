@@ -192,6 +192,15 @@ app.post('/api/auth/google', rateLimit({ max: 10 }), async (req, res, next) => {
 // The places behind quick chips (home, office, gym…). Kept per identity so they
 // follow the person across devices, with coordinates so no map lookup is needed.
 
+// GET /api/places/search?q=... -> candidate places for the app's live picker.
+// One clear result is taken by the app automatically; several are shown to pick.
+app.get('/api/places/search', rateLimit({ max: 30 }), async (req, res, next) => { try {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 2) return res.json({ ok: true, places: [] });
+  const pts = await geocodeCandidates(q, String(req.query.region || 'Hyderabad, Telangana, India'), 5).catch(() => []);
+  res.json({ ok: true, places: (pts || []).slice(0, 5).map(p => ({ label: p.displayName ?? p.label ?? q, lat: p.lat, lon: p.lon })) });
+  } catch (e) { next(e); } });
+
 app.get('/api/places', requireIdentity, async (req, res, next) => { try {
   res.json({ ok: true, places: await db.listSavedPlaces(req.identity.id) });
   } catch (e) { next(e); }
