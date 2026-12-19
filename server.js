@@ -587,6 +587,17 @@ async function matchAndNotify(stored) {
     return { ...m, candidate: candidateView };
   }));
 
+  // A strong match needs no tap: the server confirms the best one itself, so the
+  // app only ever displays what the matcher decided. A cancel is stored as a skip
+  // tombstone, so a cancelled pair can never be re-confirmed here.
+  if (stored.role === 'taker') {
+    const strong = matches.find(m => m.verdict === 'strong match');
+    if (strong) {
+      const current = await db.getActiveNotifications(stored.identity_id);
+      if (!current.some(n => n.takerConfirmed)) await db.takerConfirmMatch(stored.id, strong.candidate.id);
+    }
+  }
+
   await db.touchLastMatched(stored.id);
   return matches;
 }
