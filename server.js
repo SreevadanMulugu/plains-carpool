@@ -200,7 +200,11 @@ app.get('/api/route/eta', rateLimit({ max: 30 }), async (req, res, next) => { tr
   const v = ['fromLat', 'fromLon', 'toLat', 'toLon'].map(k => Number(req.query[k]));
   if (v.some(n => !Number.isFinite(n))) return res.status(400).json({ ok: false, error: 'fromLat, fromLon, toLat, toLon required' });
   const eta = await getRouteEta(...v);
-  res.json({ ok: true, minutes: eta?.minutes ?? null, traffic: eta?.traffic ?? null });
+  const traffic = eta?.traffic ?? null;
+  // Four states the car can act out: it passes, it slows, it queues, it's stuck.
+  const state = traffic == null ? null
+    : traffic < 0.15 ? 'free' : traffic < 0.45 ? 'slow' : traffic < 0.75 ? 'jam' : 'stuck';
+  res.json({ ok: true, minutes: eta?.minutes ?? null, traffic, state });
   } catch (e) { next(e); } });
 
 app.get('/api/places/reverse', rateLimit({ max: 30 }), async (req, res, next) => { try {
