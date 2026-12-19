@@ -377,6 +377,7 @@ app.get('/api/inbox', requireIdentity, async (req, res, next) => { try {
   // profile(s) right now, rather than only ever reflecting the last nightly cron pass —
   // gated by MATCH_REFRESH_COOLDOWN_MS so repeated opens don't re-hit the Routes API for
   // nothing. Per-profile failures (e.g. a routing hiccup) shouldn't break the whole inbox.
+  let candidates = null;
   if (identity) {
     const now = Date.now();
     const activeProfiles = await db.getActiveProfilesForIdentity(identity.id);
@@ -385,9 +386,14 @@ app.get('/api/inbox', requireIdentity, async (req, res, next) => { try {
         .filter(p => now - (p.last_matched_at ?? 0) > MATCH_REFRESH_COOLDOWN_MS)
         .map(p => matchAndNotify(p).catch(e => console.error('[inbox refresh]', e)))
     );
+    // How many people on the other side are on the board at all? Zero is an honest
+    // answer ("nobody to match yet") instead of a search that can only spin.
+    const role = activeProfiles[0]?.role;
+    if (role) candidates = (await db.getActiveProfiles(role === 'taker' ? 'giver' : 'taker')).length;
   }
 
-  res.json({ ok: true, identityId: identity?.id ?? null, notifications: identity ? await db.getActiveNotifications(identity.id) : [] });
+  res.json({ ok: true, identityId: identity?.id ?? null, candidates,
+    notifications: identity ? await db.getActiveNotifications(identity.id) : [] });
   } catch (e) { next(e); }
 });
 
