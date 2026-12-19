@@ -10,7 +10,7 @@ import { timingSafeEqual, randomInt } from 'node:crypto';
 // parseCommute dispatches on AI_PROVIDER (gemini by default); do not hardcode a vendor
 // here again — that is what silently pinned production to an out-of-credits Ollama key.
 import { parseCommute as parseCommuteWithTools } from './lib/ai.js';
-import { geocodeCandidates, haversineKm, resolveAreaIfBare, reverseArea, searchPlacesRaw } from './lib/geocode.js';
+import { geocodeCandidates, haversineKm, resolveAreaIfBare, reverseArea, searchPlacesRaw, searchExitOSM } from './lib/geocode.js';
 import { scoreRouteMatch } from './lib/match.js';
 import { getRoute } from './lib/route.js';
 import * as db from './lib/db.js';
@@ -612,7 +612,19 @@ app.post('/api/parse', rateLimit({ max: 20 }), async (req, res, next) => { try {
     resolvePoint(parsed.destination, reg),
   ]);
 
-  res.json({ ...parsed, originPoint: origin.point, destPoint: dest.point, originAmbiguous: origin.ambiguousOptions, destAmbiguous: dest.ambiguousOptions });
+  // "Exit 19" is a junction number, not a name the model can be trusted with: the
+  // OSM junction lookup knows it, so fill whichever end is still unresolved.
+  let originPoint = origin.point, destPoint = dest.point;
+  const exitM = /\bexit\s*(?:no\.?|number)?\s*(\d{1,2})\b/i.exec(text);
+  if (exitM && (!originPoint || !destPoint)) {
+    const exits = await searchExitOSM(Number(exitM[1]), reg).catch(() => []);
+    if (exits.length) {
+      const pt = { lat: exits[0].lat, lon: exits[0].lon, displayName: exits[0].label };
+      if (!originPoint) originPoint = pt; else destPoint = pt;
+    }
+  }
+
+  res.json({ ...parsed, originPoint, destPoint, originAmbiguous: origin.ambiguousOptions, destAmbiguous: dest.ambiguousOptions });
   } catch (e) { next(e); }
 });
 
