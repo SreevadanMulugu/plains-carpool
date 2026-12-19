@@ -539,7 +539,10 @@ async function matchAndNotify(stored) {
     })
   );
   const rank = { 'strong match': 0, 'possible match': 1, 'weak match': 2 };
-  const ranked = scored.sort((a, b) => (rank[a.verdict] - rank[b.verdict]) || ((a.timeGapMin ?? 9999) - (b.timeGapMin ?? 9999)));
+  // The app never shows weak matches, so the server never sends them: any card a
+  // client receives is a real match (this is also what the inbox notifications do).
+  const ranked = scored.filter(m => m.verdict !== 'weak match')
+    .sort((a, b) => (rank[a.verdict] - rank[b.verdict]) || ((a.timeGapMin ?? 9999) - (b.timeGapMin ?? 9999)));
 
   // Real matches get a persisted PIN (Uber-style pickup confirmation) instead of ever
   // exposing either party's phone number — the taker reads their PIN aloud at pickup,
