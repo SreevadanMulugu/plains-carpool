@@ -11,7 +11,6 @@ import { timingSafeEqual, randomInt } from 'node:crypto';
 // here again — that is what silently pinned production to an out-of-credits Ollama key.
 import { parseCommute as parseCommuteWithTools } from './lib/ai.js';
 import { geocodeCandidates, haversineKm, resolveAreaIfBare, reverseArea, searchPlacesRaw, searchExitOSM } from './lib/geocode.js';
-import { getRouteEtaMinutes } from './lib/eta.js';
 import { scoreRouteMatch } from './lib/match.js';
 import { getRoute } from './lib/route.js';
 import * as db from './lib/db.js';
