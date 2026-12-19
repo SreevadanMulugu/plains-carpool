@@ -11,6 +11,7 @@ import { timingSafeEqual, randomInt } from 'node:crypto';
 // here again — that is what silently pinned production to an out-of-credits Ollama key.
 import { parseCommute as parseCommuteWithTools } from './lib/ai.js';
 import { geocodeCandidates, haversineKm, resolveAreaIfBare, reverseArea, searchPlacesRaw, searchExitOSM } from './lib/geocode.js';
+import { getRouteEtaMinutes } from './lib/eta.js';
 import { scoreRouteMatch } from './lib/match.js';
 import { getRoute } from './lib/route.js';
 import * as db from './lib/db.js';
@@ -195,6 +196,13 @@ app.post('/api/auth/google', rateLimit({ max: 10 }), async (req, res, next) => {
 // GET /api/places/search?q=... -> candidate places for the app's live picker.
 // One clear result is taken by the app automatically; several are shown to pick.
 // GET /api/places/reverse?lat=&lon= -> the real area name at a point.
+// GET /api/route/eta?fromLat=&fromLon=&toLat=&toLon= -> driving minutes under real conditions
+app.get('/api/route/eta', rateLimit({ max: 30 }), async (req, res, next) => { try {
+  const v = ['fromLat', 'fromLon', 'toLat', 'toLon'].map(k => Number(req.query[k]));
+  if (v.some(n => !Number.isFinite(n))) return res.status(400).json({ ok: false, error: 'fromLat, fromLon, toLat, toLon required' });
+  res.json({ ok: true, minutes: await getRouteEtaMinutes(...v) });
+  } catch (e) { next(e); } });
+
 app.get('/api/places/reverse', rateLimit({ max: 30 }), async (req, res, next) => { try {
   const lat = Number(req.query.lat), lon = Number(req.query.lon);
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return res.status(400).json({ ok: false, error: 'lat and lon required' });
