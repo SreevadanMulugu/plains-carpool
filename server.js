@@ -348,7 +348,18 @@ app.post('/api/location/update', requireIdentity, async (req, res, next) => { tr
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
     return res.status(400).json({ ok: false, error: 'invalid coordinates' });
   }
+  // Two fixes tell the speed: that is how Depart knows the car is moving,
+  // creeping in traffic, or standing still.
+  const prev = await db.getLiveLocation(profileId).catch(() => null);
   await db.upsertLiveLocation(profileId, lat, lon);
+  if (prev && prev.lat != null) {
+    const dt = (Date.now() - (prev.updated_at ?? 0)) / 1000;
+    const km = haversineKm(prev.lat, prev.lon, lat, lon);
+    if (dt >= 5) {
+      const kmh = km / dt * 3600;
+      await db.setLiveMotion(profileId, kmh < 2 ? 'stopped' : kmh < 12 ? 'traffic' : 'moving').catch(() => {});
+    }
+  }
   // Fire ETA check immediately on each location update — don't wait for the interval timer.
   checkEtasAndNotify().catch(e => console.error('[location/update eta check]', e));
   res.json({ ok: true });
@@ -367,6 +378,20 @@ app.get('/api/location/eta', requireIdentity, async (req, res, next) => { try {
   if (!first) return res.json({ ok: true, etaMin: null });
   const etaMin = await getRouteEtaMinutes(loc.lat, loc.lon, first.origin_lat, first.origin_lon).catch(() => null);
   res.json({ ok: true, etaMin });
+  } catch (e) { next(e); }
+});
+
+// GET /api/ride/state?profileId=X&withProfileId=Y -> the car's real state on a
+// confirmed ride: moving, creeping in traffic, or stopped, from the driver's fixes.
+app.get('/api/ride/state', requireIdentity, async (req, res, next) => { try {
+  const { profileId, withProfileId } = req.query;
+  if (!profileId || !withProfileId) return res.status(400).json({ ok: false, error: 'profileId and withProfileId are required' });
+  if (!(await requireProfileOwnership(req, res, profileId))) return;
+  if (!(await db.confirmedMatchBetween(profileId, withProfileId))) return res.status(403).json({ ok: false, error: 'No confirmed ride between you' });
+  const [me, other] = await Promise.all([db.getProfile(profileId), db.getProfile(withProfileId)]);
+  const giverId = me?.role === 'giver' ? profileId : other?.role === 'giver' ? withProfileId : null;
+  const loc = giverId ? await db.getLiveLocation(giverId) : null;
+  res.json({ ok: true, motion: loc?.motion ?? null, updatedAt: loc?.updated_at ?? null });
   } catch (e) { next(e); }
 });
 
