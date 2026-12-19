@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
-import { timingSafeEqual, randomInt } from 'node:crypto';
+import { timingSafeEqual, randomInt, createHmac } from 'node:crypto';
 // The actual fix for gemma4's core unreliability lives inside the tool-loop parsers
 // in lib/ai.js: it's a hard, code-enforced rule (zero tool calls made + a place
 // claimed = untrusted, auto-escalate to Maps grounding) rather than a keyword guess about
@@ -431,6 +431,77 @@ app.post('/api/match/taker-cancel', requireIdentity, async (req, res, next) => {
   if (!(await requireProfileOwnership(req, res, takerProfileId))) return;
   await db.takerCancelMatch(takerProfileId, giverProfileId);
   res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+// ---------- Messages ----------
+// A relay between the two people on a ride: the server stores the thread, so
+// neither side ever sees the other's phone number.
+app.post('/api/messages', requireIdentity, async (req, res, next) => { try {
+  const { fromProfileId, toProfileId, body } = req.body || {};
+  const text = String(body || '').trim().slice(0, 500);
+  if (!fromProfileId || !toProfileId || !text) return res.status(400).json({ ok: false, error: 'fromProfileId, toProfileId and body are required' });
+  if (fromProfileId === toProfileId) return res.status(400).json({ ok: false, error: 'You cannot message yourself' });
+  if (!(await requireProfileOwnership(req, res, fromProfileId))) return;
+  const message = await db.addMessage(fromProfileId, toProfileId, text);
+  res.json({ ok: true, message });
+  } catch (e) { next(e); }
+});
+
+app.get('/api/messages', requireIdentity, async (req, res, next) => { try {
+  const { profileId, withProfileId, since } = req.query;
+  if (!profileId || !withProfileId) return res.status(400).json({ ok: false, error: 'profileId and withProfileId are required' });
+  if (!(await requireProfileOwnership(req, res, profileId))) return;
+  res.json({ ok: true, messages: await db.listMessages(profileId, withProfileId, Number(since) || 0) });
+  } catch (e) { next(e); }
+});
+
+// ---------- Payments ----------
+// The rider pays the shared fare inside the app; Razorpay holds it, and the
+// driver's share settles 24 hours later - never instantly. The driver payout
+// itself needs a RazorpayX route (fund account + payout API), configured
+// separately; this side records the obligation and its settlement time.
+function razorpayKeys() {
+  return { id: process.env.RAZORPAY_KEY_ID, secret: process.env.RAZORPAY_KEY_SECRET };
+}
+
+app.post('/api/payment/order', requireIdentity, async (req, res, next) => { try {
+  const { profileId, matchedProfileId, amount } = req.body || {};
+  if (!profileId || !matchedProfileId) return res.status(400).json({ ok: false, error: 'profileId and matchedProfileId are required' });
+  if (!(await requireProfileOwnership(req, res, profileId))) return;
+  const rupees = Math.round(Number(amount));
+  if (!(rupees > 0 && rupees <= 5000)) return res.status(400).json({ ok: false, error: 'Invalid amount' });
+  const { id: keyId, secret } = razorpayKeys();
+  if (!keyId || !secret) return res.status(503).json({ ok: false, error: 'Payments are not configured yet' });
+  const r = await fetch('https://api.razorpay.com/v1/orders', {
+    method: 'POST',
+    headers: { Authorization: 'Basic ' + Buffer.from(`${keyId}:${secret}`).toString('base64'),
+      'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount: rupees * 100, currency: 'INR', receipt: `dep_${Date.now()}`,
+      notes: { profileId, matchedProfileId } }),
+  });
+  const order = await r.json().catch(() => null);
+  if (!r.ok || !order?.id) return res.status(502).json({ ok: false, error: order?.error?.description || 'Could not create the order' });
+  await db.createPayment(order.id, profileId, matchedProfileId, order.amount);
+  res.json({ ok: true, orderId: order.id, amount: order.amount, currency: order.currency, keyId });
+  } catch (e) { next(e); }
+});
+
+app.post('/api/payment/verify', requireIdentity, async (req, res, next) => { try {
+  const { orderId, paymentId, signature, profileId } = req.body || {};
+  if (!orderId || !paymentId || !signature) return res.status(400).json({ ok: false, error: 'orderId, paymentId and signature are required' });
+  if (!(await requireProfileOwnership(req, res, profileId))) return;
+  const pay = await db.getPayment(orderId);
+  if (!pay || pay.profileId !== profileId) return res.status(404).json({ ok: false, error: 'Unknown order' });
+  const { secret } = razorpayKeys();
+  if (!secret) return res.status(503).json({ ok: false, error: 'Payments are not configured yet' });
+  const expected = createHmac('sha256', secret).update(`${orderId}|${paymentId}`).digest('hex');
+  const good = expected.length === String(signature).length
+    && timingSafeEqual(Buffer.from(expected), Buffer.from(String(signature)));
+  if (!good) return res.status(400).json({ ok: false, error: 'Bad signature' });
+  const settlesAt = Date.now() + 24 * 60 * 60 * 1000;
+  await db.markPaymentPaid(orderId, paymentId, settlesAt);
+  res.json({ ok: true, settlesAt });
   } catch (e) { next(e); }
 });
 
