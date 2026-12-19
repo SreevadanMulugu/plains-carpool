@@ -16,7 +16,7 @@ import { getRoute } from './lib/route.js';
 import * as db from './lib/db.js';
 import { startDailyMatchJob, runDailyMatchJob, runPreDepartureCheck } from './lib/cron.js';
 import { VAPID_PUBLIC_KEY, sendPush, sendExpoPush } from './lib/push.js';
-import { startEtaWatcher, checkEtasAndNotify, getRouteEtaMinutes, etaTimeStr } from './lib/eta.js';
+import { startEtaWatcher, checkEtasAndNotify, getRouteEta, getRouteEtaMinutes, etaTimeStr } from './lib/eta.js';
 import { installFetchTimeout } from './lib/http.js';
 import { normalizeEmail, hashEmailCode, sendVerificationEmail } from './lib/mail.js';
 
@@ -199,7 +199,8 @@ app.post('/api/auth/google', rateLimit({ max: 10 }), async (req, res, next) => {
 app.get('/api/route/eta', rateLimit({ max: 30 }), async (req, res, next) => { try {
   const v = ['fromLat', 'fromLon', 'toLat', 'toLon'].map(k => Number(req.query[k]));
   if (v.some(n => !Number.isFinite(n))) return res.status(400).json({ ok: false, error: 'fromLat, fromLon, toLat, toLon required' });
-  res.json({ ok: true, minutes: await getRouteEtaMinutes(...v) });
+  const eta = await getRouteEta(...v);
+  res.json({ ok: true, minutes: eta?.minutes ?? null, traffic: eta?.traffic ?? null });
   } catch (e) { next(e); } });
 
 app.get('/api/places/reverse', rateLimit({ max: 30 }), async (req, res, next) => { try {
