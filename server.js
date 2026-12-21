@@ -499,6 +499,9 @@ app.post('/api/payment/order', requireIdentity, async (req, res, next) => { try 
   const { profileId, matchedProfileId, amount } = req.body || {};
   if (!profileId || !matchedProfileId) return res.status(400).json({ ok: false, error: 'profileId and matchedProfileId are required' });
   if (!(await requireProfileOwnership(req, res, profileId))) return;
+  // One payment per ride: a restart (or a second tap) must not charge again.
+  const already = await db.paidPaymentBetween(profileId, matchedProfileId);
+  if (already) return res.status(409).json({ ok: false, error: 'This ride is already paid', settlesAt: already.settlesAt });
   const rupees = Math.round(Number(amount));
   if (!(rupees > 0 && rupees <= 5000)) return res.status(400).json({ ok: false, error: 'Invalid amount' });
   const { id: keyId, secret } = razorpayKeys();
