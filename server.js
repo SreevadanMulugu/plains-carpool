@@ -25,6 +25,28 @@ import { normalizeEmail, hashEmailCode, sendVerificationEmail, sendMatchEmail } 
 installFetchTimeout();
 
 const app = express();
+
+// ---------- CORS ----------
+// The web app runs on a different origin from the API (departhyd.vercel.app),
+// so a browser needs explicit permission. Native apps and curl send no Origin
+// and are unaffected. Override the list with CORS_ORIGINS if the site moves.
+const CORS_ORIGINS = (process.env.CORS_ORIGINS ||
+  'https://departhyd.vercel.app,https://plains-carpool.vercel.app')
+  .split(',').map(o => o.trim()).filter(Boolean);
+app.use((req, res, next) => {
+  const origin = req.get('origin');
+  if (!origin) return next();
+  const allowed = CORS_ORIGINS.includes(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+  if (allowed) {
+    res.set('Access-Control-Allow-Origin', origin);
+    res.set('Vary', 'Origin');
+    res.set('Access-Control-Allow-Headers', 'authorization, content-type, x-identity-id');
+    res.set('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+    res.set('Access-Control-Max-Age', '86400');
+  }
+  if (req.method === 'OPTIONS') return res.status(204).end();
+  next();
+});
 app.use(express.json());
 // extensions: ['html'] lets /app serve public/app.html, /download serve public/download.html etc.
 app.use(express.static('public', { extensions: ['html'] }));
