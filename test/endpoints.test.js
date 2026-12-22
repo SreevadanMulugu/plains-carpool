@@ -256,3 +256,30 @@ test('owner can correct the departure time on their profile', async () => {
   assert.equal(json.profile.time, '09:45');
   assert.equal((await req('POST', '/api/profile/time', { who: owner, body: { profileId: owner.profileId } })).status, 400);
 });
+
+test('the board counts real people on your road, never test accounts', async () => {
+  const me = await db.getOrCreateIdentity('7770006666', 'Board Owner');
+  const who = { identity: me, token: await db.issueIdentitySecret(me.id) };
+  const at = d => ({ originPoint: { lat: 17.45 + d, lon: 78.39 }, destPoint: { lat: 17.46 + d, lon: 78.36 } });
+  const seed = async (phone, name, role, time, d = 0.001) => {
+    const id = await db.getOrCreateIdentity(phone, name);
+    await db.upsertProfile(id.id, { role, time, origin: 'Madhapur', destination: 'Kondapur' }, at(d), 'Hyderabad, Telangana, India');
+    return id;
+  };
+  await db.upsertProfile(me.id, { role: 'giver', time: '14:00', origin: 'Madhapur', destination: 'Kondapur' },
+    at(0), 'Hyderabad, Telangana, India');
+  await seed('7770003333', 'Nearby Rider', 'giver', '14:10');
+  await seed('7770004444', 'Late Rider', 'taker', '16:30');        // same road, wrong hour
+  const fake = await seed('7770005555', 'Test Account', 'giver', '14:05'); // a test driver
+
+  // the one-off flags the test identity and parks its ride
+  const flagged = await db.flagTestIdentities();
+  assert.ok(flagged.flagged >= 1);
+  assert.equal((await db.getActiveProfilesForIdentity(fake.id)).length, 0);
+
+  const r = await req('GET', '/api/board/mine', { who });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.drivers, 1); // the nearby real driver - not the test one
+  assert.equal(r.json.riders, 0);  // the rider two hours later is not on this hour
+  assert.ok(String(r.json.corridor).includes('Madhapur'));
+});

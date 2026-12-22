@@ -404,6 +404,16 @@ app.post('/api/location/stop', requireIdentity, async (req, res, next) => { try 
   } catch (e) { next(e); }
 });
 
+// GET /api/board/mine → who else is really on your road in your hour: counts of
+// active, non-test profiles within 2 km of your origin and destination and
+// ±30 min of your time, split by role.
+app.get('/api/board/mine', requireIdentity, async (req, res, next) => { try {
+  const active = await db.getActiveProfilesForIdentity(req.identity.id);
+  const mine = active[0];
+  if (!mine) return res.json({ ok: true, drivers: 0, riders: 0, corridor: null, window: null });
+  res.json({ ok: true, ...(await db.corridorCounts(mine)) });
+  } catch (e) { next(e); } });
+
 // GET /api/inbox → unseen match updates for the signed-in identity, so a recurring
 // commuter sees "what changed" the next time they open the app instead of needing any
 // real push/SMS/email transport (deliberately not built — see lib/cron.js/plan notes).
@@ -647,8 +657,10 @@ async function matchAndNotify(stored) {
   ]);
   // Never pair a person with their own other profile, a pair they skipped, or
   // someone either side blocked/reported.
+  const storedIsTest = await db.isTestIdentity(stored.identity_id);
   const candidates = oppositeProfiles.filter(c =>
-    c.identity_id !== stored.identity_id && !skipped.has(c.id) && !blocked.has(String(c.identity_id)));
+    c.identity_id !== stored.identity_id && !skipped.has(c.id) && !blocked.has(String(c.identity_id))
+    && !!c.identityIsTest === !!storedIsTest);
   const scored = await Promise.all(
     candidates.map(async candidate => {
       const [taker, giver] = stored.role === 'taker' ? [stored, candidate] : [candidate, stored];
@@ -976,6 +988,13 @@ async function handleDailyMatchTrigger(req, res, next) { try {
 }
 app.get('/api/admin/run-daily-match', handleDailyMatchTrigger);
 app.post('/api/admin/run-daily-match', handleDailyMatchTrigger);
+
+// Flag the audit/test/demo identities and park their rides. Run once, then the
+// matcher and the board only ever see real people.
+app.post('/api/admin/flag-test-data', async (req, res, next) => { try {
+  if (!adminAuthorized(req)) return res.status(403).json({ ok: false, error: 'forbidden' });
+  res.json({ ok: true, ...(await db.flagTestIdentities()) });
+  } catch (e) { next(e); } });
 
 // Pre-departure check — Vercel Cron hits this every minute.
 // Only does meaningful work for givers whose scheduled time is ~5 min away; all other
