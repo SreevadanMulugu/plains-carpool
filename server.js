@@ -426,6 +426,13 @@ app.post('/api/location/stop', requireIdentity, async (req, res, next) => { try 
   } catch (e) { next(e); }
 });
 
+// DELETE /api/account → erase this identity and everything attached to it.
+// The app offers it in Settings, so no one has to email or call to leave.
+app.delete('/api/account', requireIdentity, async (req, res, next) => { try {
+  const result = await db.deleteIdentity(req.identity.id);
+  res.json({ ok: true, ...result });
+  } catch (e) { next(e); } });
+
 // GET /api/board/mine → who else is really on your road in your hour: counts of
 // active, non-test profiles within 2 km of your origin and destination and
 // ±30 min of your time, split by role.

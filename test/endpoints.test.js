@@ -283,3 +283,22 @@ test('the board counts real people on your road, never test accounts', async () 
   assert.equal(r.json.riders, 0);  // the rider two hours later is not on this hour
   assert.ok(String(r.json.corridor).includes('Madhapur'));
 });
+
+test('deleting an account erases it and everything on it', async () => {
+  const id = await db.getOrCreateIdentity('7770007777', 'Leaver');
+  const who = { identity: id, token: await db.issueIdentitySecret(id.id) };
+  await db.upsertProfile(id.id, { role: 'taker', time: '09:00', origin: 'Madhapur', destination: 'Kondapur' },
+    { originPoint: { lat: 17.45, lon: 78.39 }, destPoint: { lat: 17.46, lon: 78.36 } }, 'Hyderabad, Telangana, India');
+  await db.saveSavedPlace(id.id, 'Home', 17.45, 78.39);
+
+  const r = await req('DELETE', '/api/account', { who });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.ok, true);
+
+  assert.equal(await db.getIdentityById(id.id), null);
+  assert.equal((await db.getActiveProfilesForIdentity(id.id)).length, 0);
+  assert.deepEqual(await db.listSavedPlaces(id.id), []);
+  // the session that deleted it no longer works
+  const after = await req('GET', '/api/inbox', { who });
+  assert.equal(after.status, 401);
+});
