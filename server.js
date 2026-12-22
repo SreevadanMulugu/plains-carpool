@@ -18,7 +18,7 @@ import { startDailyMatchJob, runDailyMatchJob, runPreDepartureCheck } from './li
 import { VAPID_PUBLIC_KEY, sendPush, sendExpoPush } from './lib/push.js';
 import { startEtaWatcher, checkEtasAndNotify, getRouteEta, getRouteEtaMinutes, etaTimeStr } from './lib/eta.js';
 import { installFetchTimeout } from './lib/http.js';
-import { normalizeEmail, hashEmailCode, sendVerificationEmail } from './lib/mail.js';
+import { normalizeEmail, hashEmailCode, sendVerificationEmail, sendMatchEmail } from './lib/mail.js';
 
 // Every outbound call gets a hard timeout so one slow upstream can't exhaust the
 // serverless function budget.
@@ -644,6 +644,17 @@ async function resolvePoint(placeName, region) {
   return { point: resolved[0], ambiguousOptions: null };
 }
 
+// Best-effort email for a new or changed match. Push needs FCM credentials;
+// email only needs an address, which email sign-ins already have.
+async function emailMatch(profile, pickupPin, m) {
+  const ident = await db.getIdentityForProfile(profile.id).catch(() => null);
+  if (!ident?.email || ident.is_test) return;
+  await sendMatchEmail(ident.email, {
+    origin: profile.origin, destination: profile.destination, time: profile.time,
+    pickupPin, etaAtPickup: m.etaAtPickup, verdict: m.verdict,
+  }).catch(() => {});
+}
+
 // Shared by /api/submit (real-time, on a fresh post) and /api/inbox (on-demand refresh,
 // when a user reopens the app for an already-posted profile) — scores `stored` against
 // every currently-active profile on the opposite role, persists/expires notifications,
@@ -702,10 +713,17 @@ async function matchAndNotify(stored) {
     }
     const bucket = m.timeGapMin != null ? Math.round(m.timeGapMin / 5) * 5 : 'null';
     const fingerprint = `${m.verdict}|${bucket}`;
-    const { pickupPin } = await db.upsertNotificationIfChanged(stored.id, m.candidate.id, m.verdict, fingerprint, m.etaAtPickup);
+    const mine = await db.upsertNotificationIfChanged(stored.id, m.candidate.id, m.verdict, fingerprint, m.etaAtPickup);
+    const { pickupPin } = mine;
     // Mirror — write the notification from the opposite side's perspective so the
     // matched candidate's inbox reflects the new match without waiting for the cron.
-    await db.upsertNotificationIfChanged(m.candidate.id, stored.id, m.verdict, fingerprint, m.etaAtPickup).catch(() => {});
+    const theirs = await db.upsertNotificationIfChanged(m.candidate.id, stored.id, m.verdict, fingerprint, m.etaAtPickup).catch(() => null);
+    // Email is the fallback when push can't reach someone: only on a real change,
+    // never for test accounts, and never with the other person's contact details.
+    await Promise.all([
+      mine.changed ? emailMatch(stored, mine.pickupPin, m) : null,
+      theirs?.changed ? emailMatch(m.candidate, theirs.pickupPin, m) : null,
+    ]);
     if (stored.role === 'taker') {
       // The candidate is a giver — show their vehicle (to spot the car) and this
       // taker's own pickup PIN (theirs to read aloud, never the giver's to see).
